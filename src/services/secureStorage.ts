@@ -57,14 +57,39 @@ export async function loadSettings(): Promise<BmoSettings> {
   try {
     const raw = await AsyncStorage.getItem(SETTINGS_STORAGE_KEY);
     if (!raw) return DEFAULT_BMO_SETTINGS;
-    const parsed = JSON.parse(raw) as Partial<BmoSettings>;
+    const parsed = JSON.parse(raw) as Partial<BmoSettings> & {
+      textVisionModel?: string;
+      wakeWords?: unknown;
+      wakeWordEnabled?: unknown;
+      activeConversationWindowSec?: unknown;
+      vadSilenceMs?: unknown;
+    };
+    const legacyTextVisionModel = parsed.textVisionModel;
+    const textVisionModels = Array.isArray(parsed.textVisionModels)
+      ? parsed.textVisionModels
+          .filter((model): model is string => typeof model === 'string')
+          .map((model) => model.trim())
+          .filter(Boolean)
+      : [];
+    if (textVisionModels.length === 0) {
+      textVisionModels.push(...DEFAULT_BMO_SETTINGS.textVisionModels);
+      if (legacyTextVisionModel?.trim()) {
+        textVisionModels.push(legacyTextVisionModel.trim());
+      }
+    }
+    const uniqueTextVisionModels = Array.from(new Set(textVisionModels));
+    delete parsed.wakeWords;
+    delete parsed.wakeWordEnabled;
+    delete parsed.activeConversationWindowSec;
+    delete parsed.vadSilenceMs;
+    delete parsed.textVisionModel;
     return {
       ...DEFAULT_BMO_SETTINGS,
       ...parsed,
-      wakeWords:
-        Array.isArray(parsed.wakeWords) && parsed.wakeWords.length > 0
-          ? parsed.wakeWords
-          : DEFAULT_BMO_SETTINGS.wakeWords,
+      textVisionModels:
+        uniqueTextVisionModels.length > 0
+          ? uniqueTextVisionModels
+          : DEFAULT_BMO_SETTINGS.textVisionModels,
     };
   } catch {
     return DEFAULT_BMO_SETTINGS;

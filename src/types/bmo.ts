@@ -6,23 +6,17 @@ export type VoiceEngineMode = 'auto' | 'gemini_live' | 'standard';
 
 export interface BmoSettings {
   // Behavior & Identity
-  wakeWords: string[]; // e.g., ['bmo', 'bimo', 'beemo']
   personality: PersonalityPreset;
   customSystemPrompt: string;
   language: 'pt-BR' | 'en-US' | 'es-ES';
-  activeConversationWindowSec: number; // stays awake after wake word
 
   // Google AI Models
-  textVisionModel: string; // e.g., 'gemini-2.5-flash'
+  textVisionModels: string[]; // Ordered fallback list for text and vision requests
   liveModel: string; // e.g., 'gemini-2.5-flash-native-audio-preview-09-2025'
   voiceEngineMode: VoiceEngineMode;
 
   // TTS (Native Device)
   ttsEnabled: boolean;
-
-  // Voice Input & Wake Word
-  wakeWordEnabled: boolean;
-  vadSilenceMs: number;
 
   // World Vision (Camera)
   cameraAutoComment: boolean;
@@ -73,7 +67,7 @@ export interface BrowserSnapshot {
   capturedAt: number;
 }
 
-export type VoiceListenerState = 'off' | 'wakeword' | 'active' | 'recording' | 'processing';
+export type VoiceListenerState = 'off' | 'recording' | 'processing';
 
 export interface BmoRuntimeStatus {
   mood: BmoMood;

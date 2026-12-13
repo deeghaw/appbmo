@@ -52,8 +52,6 @@ export default function MainBmoScreen() {
     analyzeCameraScene,
     analyzeBrowserScreen,
     stopSpeaking,
-    speakQuickAck,
-    toggleGeminiLive,
     sendLiveAudioPcm,
   } = useBmo();
 
@@ -80,12 +78,6 @@ export default function MainBmoScreen() {
     [sendUserMessage]
   );
 
-  const handleWakeWordHeard = useCallback(() => {
-    stopSpeaking();
-    setMood('listening');
-    speakQuickAck('Oi!');
-  }, [setMood, speakQuickAck, stopSpeaking]);
-
   const handleVoiceError = useCallback(
     (msg: string) => {
       addSystemNotice(msg);
@@ -98,7 +90,6 @@ export default function MainBmoScreen() {
     settings,
     liveAudioActive: liveConnected,
     onSpeechCommand: handleSpeechCommand,
-    onWakeWordHeard: handleWakeWordHeard,
     onLivePcmChunk: sendLiveAudioPcm,
     onError: handleVoiceError,
   });
@@ -106,7 +97,7 @@ export default function MainBmoScreen() {
   const effectiveMood = useMemo(() => {
     if (speaking) return 'speaking';
     if (busy) return browserVisible ? 'browsing' : 'thinking';
-    if (voice.voiceState === 'recording' || voice.voiceState === 'active') return 'listening';
+    if (voice.voiceState === 'recording') return 'listening';
     if (cameraVisible) return 'vision';
     return mood;
   }, [browserVisible, busy, cameraVisible, mood, speaking, voice.voiceState]);
@@ -117,8 +108,7 @@ export default function MainBmoScreen() {
     if (speaking) return { text: 'Falando', color: PALETTE.neon };
     if (liveConnected) return { text: 'Gemini Live', color: '#43f293' };
     if (voice.voiceState === 'recording') return { text: 'Gravando voz', color: '#ff6666' };
-    if (voice.voiceState === 'active') return { text: 'BMO Ouvindo!', color: PALETTE.neon };
-    if (voice.voiceState === 'wakeword') return { text: 'Chame "Bimo"', color: '#7ef7b4' };
+    if (voice.voiceState === 'processing') return { text: 'Transcrevendo...', color: PALETTE.neon };
     return { text: 'Pronto', color: '#7ef7b4' };
   }, [agentStatusText, apiKey, busy, liveConnected, speaking, voice.voiceState]);
 
@@ -171,30 +161,6 @@ export default function MainBmoScreen() {
         </View>
 
         <View style={styles.menuActions}>
-          <Pressable
-            style={[styles.menuBtn, voice.continuousListening && styles.menuBtnActive]}
-            onPress={() => void voice.toggleContinuousListening()}
-            accessibilityLabel="Escuta contínua por nome BMO"
-          >
-            <Ionicons
-              name={voice.continuousListening ? 'ear' : 'ear-outline'}
-              size={18}
-              color={voice.continuousListening ? '#05150c' : '#d9fceb'}
-            />
-          </Pressable>
-
-          <Pressable
-            style={[styles.menuBtn, liveConnected && styles.menuBtnActive]}
-            onPress={toggleGeminiLive}
-            accessibilityLabel="Alternar Gemini Live em tempo real"
-          >
-            <Ionicons
-              name="radio-outline"
-              size={18}
-              color={liveConnected ? '#05150c' : '#d9fceb'}
-            />
-          </Pressable>
-
           <Pressable
             style={[styles.menuBtn, cameraVisible && styles.menuBtnActive]}
             onPress={() => setCameraVisible((v) => !v)}
@@ -340,7 +306,9 @@ export default function MainBmoScreen() {
                   </View>
                 </View>
                 <Text style={styles.speechText} numberOfLines={chatExpanded ? 2 : 4}>
-                  {voice.liveTranscript || lastBmoMessage?.text || 'Olá! Chame por BMO ou digite abaixo.'}
+                  {voice.liveTranscript ||
+                    lastBmoMessage?.text ||
+                    'Olá! Pressione e segure o microfone para falar ou digite abaixo.'}
                 </Text>
               </Pressable>
             </View>
@@ -395,11 +363,7 @@ export default function MainBmoScreen() {
             style={styles.chatInput}
             value={inputText}
             onChangeText={setInputText}
-            placeholder={
-              voice.continuousListening
-                ? 'Diga "Bimo..." ou escreva aqui'
-                : 'Fale ou peça uma tarefa ao BMO...'
-            }
+            placeholder="Pressione e segure o microfone ou escreva aqui"
             placeholderTextColor="#5a8c73"
             onSubmitEditing={handleSendText}
             returnKeyType="send"
@@ -420,14 +384,10 @@ export default function MainBmoScreen() {
                 styles.chatActionBtn,
                 voice.voiceState === 'recording' && styles.recordingBtn,
               ]}
-              onPress={() => {
-                if (voice.voiceState === 'recording') {
-                  void voice.stopPushToTalk();
-                } else {
-                  void voice.startPushToTalk();
-                }
-              }}
-              accessibilityLabel="Falar agora"
+              onPressIn={() => void voice.startPushToTalk()}
+              onPressOut={() => void voice.stopPushToTalk()}
+              accessibilityLabel="Pressione e segure para falar"
+              accessibilityHint="Solte o botão para enviar sua fala"
             >
               <Ionicons
                 name={voice.voiceState === 'recording' ? 'mic' : 'mic-outline'}

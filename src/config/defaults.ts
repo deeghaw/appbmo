@@ -1,20 +1,15 @@
 import type { BmoSettings, PersonalityPreset } from '../types/bmo';
 
 export const DEFAULT_BMO_SETTINGS: BmoSettings = {
-  wakeWords: ['BMO', 'Bimo', 'Beemo'],
   personality: 'bmo_friend',
   customSystemPrompt: '',
   language: 'pt-BR',
-  activeConversationWindowSec: 20,
 
-  textVisionModel: 'gemini-2.5-flash',
+  textVisionModels: ['gemini-2.5-flash-lite', 'gemini-2.5-flash'],
   liveModel: 'gemini-2.5-flash-native-audio-preview-09-2025',
   voiceEngineMode: 'auto',
 
   ttsEnabled: true,
-
-  wakeWordEnabled: true,
-  vadSilenceMs: 1200,
 
   cameraAutoComment: false,
   cameraCommentIntervalSec: 10,

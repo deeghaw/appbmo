@@ -14,7 +14,7 @@ import { DEFAULT_BMO_SETTINGS } from '../config/defaults';
 import {
   type GeminiContent,
   type GeminiPart,
-  generateGeminiContent,
+  generateGeminiContentWithFallback,
 } from '../services/geminiApi';
 import { GeminiLiveClient, type LiveToolCall } from '../services/geminiLive';
 import {
@@ -62,7 +62,6 @@ interface BmoContextValue {
   analyzeCameraScene: (promptOverride?: string, base64Override?: string) => Promise<void>;
   analyzeBrowserScreen: (snapshot: BrowserSnapshot) => Promise<void>;
   stopSpeaking: () => void;
-  speakQuickAck: (text: string) => void;
   toggleGeminiLive: () => void;
   sendLiveAudioPcm: (base64Pcm16k: string) => void;
 }
@@ -153,7 +152,7 @@ export const BmoProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             id: makeId(),
             role: 'bmo',
             text: loadedKey
-              ? 'Oi! Eu sou o BMO! Pode me chamar de "Bimo" pelo microfone, mostrar o mundo pela câmera ou pedir pra eu pesquisar coisas no navegador!'
+              ? 'Oi! Eu sou o BMO! Segure o botão do microfone para falar comigo, mostre o mundo pela câmera ou peça para eu pesquisar no navegador!'
               : 'Oi! Eu sou o BMO! Abra as Configurações ali em cima para colocar sua chave da API do Google AI e começar nossa aventura!',
             timestamp: Date.now(),
             source: 'text',
@@ -561,9 +560,9 @@ export const BmoProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         let stepToolsUsed: string[] = [];
 
         for (let step = 0; step < maxSteps; step++) {
-          const res = await generateGeminiContent({
+          const res = await generateGeminiContentWithFallback({
             apiKey: apiKeyRef.current,
-            model: settingsRef.current.textVisionModel,
+            models: settingsRef.current.textVisionModels,
             settings: settingsRef.current,
             contents,
             includeTools: true,
@@ -612,9 +611,9 @@ export const BmoProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
 
           if (step === maxSteps - 1) {
-            const wrapUp = await generateGeminiContent({
+            const wrapUp = await generateGeminiContentWithFallback({
               apiKey: apiKeyRef.current,
-              model: settingsRef.current.textVisionModel,
+              models: settingsRef.current.textVisionModels,
               settings: settingsRef.current,
               contents,
               includeTools: false,
@@ -742,11 +741,6 @@ export const BmoProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     ttsRef.current?.stopAll();
   }, []);
 
-  const speakQuickAck = useCallback((text: string) => {
-    ttsRef.current?.stopAll();
-    ttsRef.current?.enqueueText(text);
-  }, []);
-
   const value = useMemo<BmoContextValue>(
     () => ({
       ready,
@@ -778,7 +772,6 @@ export const BmoProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       analyzeCameraScene,
       analyzeBrowserScreen,
       stopSpeaking,
-      speakQuickAck,
       toggleGeminiLive,
       sendLiveAudioPcm,
     }),
@@ -800,7 +793,6 @@ export const BmoProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         sendLiveAudioPcm,
         sendUserMessage,
         settings,
-        speakQuickAck,
         speaking,
         stopSpeaking,
         toggleGeminiLive,

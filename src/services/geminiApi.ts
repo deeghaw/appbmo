@@ -28,7 +28,48 @@ export interface GeminiModelInfo {
   name: string;
   id: string;
   displayName: string;
+  description?: string;
+  inputTokenLimit?: number;
+  outputTokenLimit?: number;
   supportedGenerationMethods: string[];
+}
+
+class GeminiApiError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string
+  ) {
+    super(message);
+    this.name = 'GeminiApiError';
+  }
+}
+
+async function tryModelsSequentially<T>(
+  models: string[],
+  request: (model: string) => Promise<T>,
+  isSuccessful: (result: T) => boolean = () => true
+): Promise<T> {
+  const orderedModels = Array.from(
+    new Set(models.map((model) => model.replace(/^models\//, '').trim()).filter(Boolean))
+  );
+  if (orderedModels.length === 0) {
+    throw new Error('Selecione ao menos um modelo Gemini nas configurações.');
+  }
+
+  const failures: string[] = [];
+  for (const model of orderedModels) {
+    try {
+      const result = await request(model);
+      if (isSuccessful(result)) return result;
+      failures.push(`${model}: resposta vazia`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'falha desconhecida';
+      failures.push(`${model}: ${message}`);
+      if (error instanceof GeminiApiError && error.status === 401) throw error;
+    }
+  }
+
+  throw new Error(`Todos os modelos selecionados falharam. ${failures.join(' | ')}`);
 }
 
 export function getBmoToolDeclarations(settings: BmoSettings) {
@@ -181,6 +222,9 @@ export async function listAvailableGeminiModels(apiKey: string): Promise<GeminiM
     models?: {
       name?: string;
       displayName?: string;
+      description?: string;
+      inputTokenLimit?: number;
+      outputTokenLimit?: number;
       supportedGenerationMethods?: string[];
     }[];
   };
@@ -193,6 +237,9 @@ export async function listAvailableGeminiModels(apiKey: string): Promise<GeminiM
         name: fullName,
         id: fullName.replace(/^models\//, ''),
         displayName: m.displayName || fullName.replace(/^models\//, ''),
+        description: m.description,
+        inputTokenLimit: m.inputTokenLimit,
+        outputTokenLimit: m.outputTokenLimit,
         supportedGenerationMethods: m.supportedGenerationMethods ?? [],
       };
     });
@@ -202,6 +249,21 @@ export interface GenerateContentResponse {
   text: string;
   functionCalls: { name: string; args: Record<string, unknown> }[];
   rawModelContent?: GeminiContent;
+}
+
+export async function generateGeminiContentWithFallback(params: {
+  apiKey: string;
+  models: string[];
+  settings: BmoSettings;
+  contents: GeminiContent[];
+  includeTools?: boolean;
+}): Promise<GenerateContentResponse> {
+  const { models, ...requestParams } = params;
+  return tryModelsSequentially(
+    models,
+    (model) => generateGeminiContent({ ...requestParams, model }),
+    (result) => Boolean(result.text || result.functionCalls.length > 0)
+  );
 }
 
 export async function generateGeminiContent(params: {
@@ -240,7 +302,10 @@ export async function generateGeminiContent(params: {
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
-    throw new Error(`Gemini API (${res.status}): ${errText.slice(0, 220)}`);
+    throw new GeminiApiError(
+      res.status,
+      `Gemini API (${res.status}): ${errText.slice(0, 220)}`
+    );
   }
 
   const data = (await res.json()) as {
@@ -315,7 +380,11 @@ export async function transcribeAudioWithGemini(params: {
   });
 
   if (!res.ok) {
-    return '';
+    const errText = await res.text().catch(() => '');
+    throw new GeminiApiError(
+      res.status,
+      `Gemini API (${res.status}): ${errText.slice(0, 220)}`
+    );
   }
 
   const data = (await res.json()) as {
@@ -326,4 +395,17 @@ export async function transcribeAudioWithGemini(params: {
     .map((p) => p.text ?? '')
     .join(' ')
     .trim();
+}
+
+export async function transcribeAudioWithFallback(params: {
+  apiKey: string;
+  models: string[];
+  audioBase64: string;
+  mimeType: string;
+  language: string;
+}): Promise<string> {
+  const { models, ...transcriptionParams } = params;
+  return tryModelsSequentially(models, (model) =>
+    transcribeAudioWithGemini({ ...transcriptionParams, model })
+  );
 }

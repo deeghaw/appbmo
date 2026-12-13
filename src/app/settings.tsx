@@ -15,7 +15,6 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { PALETTE } from '../components/bmo/bmoGeometry';
-import { DEFAULT_BMO_SETTINGS } from '../config/defaults';
 import { useBmo } from '../context/BmoContext';
 import { type GeminiModelInfo, listAvailableGeminiModels } from '../services/geminiApi';
 import type { PersonalityPreset } from '../types/bmo';
@@ -27,6 +26,32 @@ const PERSONALITY_OPTIONS: { id: PersonalityPreset; label: string; desc: string 
   { id: 'custom', label: 'Customizado', desc: 'Usa seu próprio prompt abaixo' },
 ];
 
+function modelPriority(modelId: string): number {
+  const id = modelId.toLowerCase();
+  if (id.includes('flash-lite')) return 0;
+  if (id.includes('flash') || id.includes('hydrogen')) return 1;
+  if (id.includes('pro') || id.includes('neon') || id.includes('carbon')) return 3;
+  return 2;
+}
+
+function modelGuidance(modelId: string): string {
+  const id = modelId.toLowerCase();
+  if (id.includes('flash-lite')) {
+    return 'Leve e rápido; costuma ser uma boa primeira tentativa para tarefas comuns.';
+  }
+  if (id.includes('flash') || id.includes('hydrogen')) {
+    return 'Rápido e equilibrado para conversa, visão e uso geral.';
+  }
+  if (id.includes('pro') || id.includes('neon') || id.includes('carbon')) {
+    return 'Focado em raciocínio mais profundo; pode ter limites menores ou exigir plano pago.';
+  }
+  return 'Consulte a descrição do Google e os limites ativos da sua conta.';
+}
+
+function modelDescription(model: GeminiModelInfo | undefined, modelId: string): string {
+  return model?.description?.trim() || modelGuidance(modelId);
+}
+
 export default function SettingsScreen() {
   const { apiKey, settings, updateApiKey, updateSettings, clearMessages } = useBmo();
 
@@ -35,7 +60,8 @@ export default function SettingsScreen() {
   const [testingKey, setTestingKey] = useState(false);
   const [keyStatusMsg, setKeyStatusMsg] = useState('');
   const [availableModels, setAvailableModels] = useState<GeminiModelInfo[]>([]);
-  const [wakeWordsInput, setWakeWordsInput] = useState(settings.wakeWords.join(', '));
+  const [showTextModelCatalog, setShowTextModelCatalog] = useState(false);
+  const [showLiveModelCatalog, setShowLiveModelCatalog] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const handleSaveApiKey = async () => {
@@ -75,16 +101,6 @@ export default function SettingsScreen() {
     }
   };
 
-  const handleWakeWordsBlur = () => {
-    const parsed = wakeWordsInput
-      .split(',')
-      .map((s) => s.trim())
-      .filter((s) => s.length >= 2);
-    void updateSettings({
-      wakeWords: parsed.length > 0 ? parsed : DEFAULT_BMO_SETTINGS.wakeWords,
-    });
-  };
-
   const handleClearMemory = () => {
     if (Platform.OS === 'web') {
       void clearMessages();
@@ -102,10 +118,30 @@ export default function SettingsScreen() {
 
   const textModels = availableModels.filter((m) =>
     m.supportedGenerationMethods.includes('generateContent')
-  );
+  ).sort((a, b) => modelPriority(a.id) - modelPriority(b.id));
   const liveModels = availableModels.filter((m) =>
     m.supportedGenerationMethods.includes('bidiGenerateContent')
   );
+
+  const addTextModel = (modelId: string) => {
+    if (settings.textVisionModels.includes(modelId)) return;
+    void updateSettings({ textVisionModels: [...settings.textVisionModels, modelId] });
+  };
+
+  const removeTextModel = (modelId: string) => {
+    if (settings.textVisionModels.length <= 1) return;
+    void updateSettings({
+      textVisionModels: settings.textVisionModels.filter((id) => id !== modelId),
+    });
+  };
+
+  const moveTextModel = (index: number, offset: -1 | 1) => {
+    const targetIndex = index + offset;
+    if (targetIndex < 0 || targetIndex >= settings.textVisionModels.length) return;
+    const nextModels = [...settings.textVisionModels];
+    [nextModels[index], nextModels[targetIndex]] = [nextModels[targetIndex], nextModels[index]];
+    void updateSettings({ textVisionModels: nextModels });
+  };
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
@@ -166,39 +202,150 @@ export default function SettingsScreen() {
 
           {!!keyStatusMsg && <Text style={styles.statusBanner}>{keyStatusMsg}</Text>}
 
-          <Text style={styles.fieldLabel}>Modelo Texto / Visão (REST)</Text>
-          <TextInput
-            style={styles.input}
-            value={settings.textVisionModel}
-            onChangeText={(v) => void updateSettings({ textVisionModel: v })}
-            autoCapitalize="none"
-            autoCorrect={false}
-          />
-          {textModels.length > 0 && (
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipScroll}>
-              {textModels.slice(0, 10).map((m) => (
-                <Pressable
-                  key={m.id}
-                  style={[
-                    styles.chip,
-                    settings.textVisionModel === m.id && styles.chipActive,
-                  ]}
-                  onPress={() => void updateSettings({ textVisionModel: m.id })}
-                >
-                  <Text
-                    style={[
-                      styles.chipText,
-                      settings.textVisionModel === m.id && styles.chipTextActive,
-                    ]}
-                  >
-                    {m.id}
-                  </Text>
-                </Pressable>
-              ))}
-            </ScrollView>
+          <Text style={styles.fieldLabel}>Modelos de conversa e visão — ordem de tentativa</Text>
+          <Text style={styles.helperText}>
+            Se um modelo falhar ou atingir a cota, o próximo será tentado. Flash-Lite aparece primeiro
+            como sugestão econômica; a cota real depende do modelo, projeto e plano da sua conta e não
+            é informada pela lista da API. Essa sequência também transcreve clipes gravados quando o
+            reconhecimento nativo não está disponível.
+          </Text>
+
+          <View style={styles.modelList}>
+            {settings.textVisionModels.map((modelId, index) => {
+              const model = textModels.find((item) => item.id === modelId);
+              return (
+                <View key={modelId} style={styles.modelRow}>
+                  <View style={styles.modelOrderBadge}>
+                    <Text style={styles.modelOrderText}>{index + 1}</Text>
+                  </View>
+                  <View style={styles.modelInfo}>
+                    <Text style={styles.modelName}>{model?.displayName ?? modelId}</Text>
+                    <Text style={styles.modelId}>{modelId}</Text>
+                    <Text style={styles.modelDescription}>
+                      {modelDescription(model, modelId)}
+                    </Text>
+                    {model?.inputTokenLimit && (
+                      <Text style={styles.modelLimits}>
+                        Contexto: {model.inputTokenLimit.toLocaleString('pt-BR')} tokens
+                        {model.outputTokenLimit
+                          ? ` · Saída: ${model.outputTokenLimit.toLocaleString('pt-BR')}`
+                          : ''}
+                      </Text>
+                    )}
+                  </View>
+                  <View style={styles.modelControls}>
+                    <Pressable
+                      style={[styles.modelIconButton, index === 0 && styles.modelIconButtonDisabled]}
+                      onPress={() => moveTextModel(index, -1)}
+                      disabled={index === 0}
+                      accessibilityLabel={`Mover ${modelId} para cima na ordem`}
+                    >
+                      <Ionicons name="chevron-up" size={18} color={index === 0 ? '#466653' : PALETTE.neon} />
+                    </Pressable>
+                    <Pressable
+                      style={[
+                        styles.modelIconButton,
+                        index === settings.textVisionModels.length - 1 && styles.modelIconButtonDisabled,
+                      ]}
+                      onPress={() => moveTextModel(index, 1)}
+                      disabled={index === settings.textVisionModels.length - 1}
+                      accessibilityLabel={`Mover ${modelId} para baixo na ordem`}
+                    >
+                      <Ionicons
+                        name="chevron-down"
+                        size={18}
+                        color={index === settings.textVisionModels.length - 1 ? '#466653' : PALETTE.neon}
+                      />
+                    </Pressable>
+                    <Pressable
+                      style={[
+                        styles.modelIconButton,
+                        settings.textVisionModels.length <= 1 && styles.modelIconButtonDisabled,
+                      ]}
+                      onPress={() => removeTextModel(modelId)}
+                      disabled={settings.textVisionModels.length <= 1}
+                      accessibilityLabel={`Remover ${modelId} da lista`}
+                    >
+                      <Ionicons
+                        name="close"
+                        size={18}
+                        color={settings.textVisionModels.length <= 1 ? '#466653' : '#ff9999'}
+                      />
+                    </Pressable>
+                  </View>
+                </View>
+              );
+            })}
+          </View>
+
+          {textModels.length > 0 ? (
+            <>
+              <Pressable
+                style={styles.modelListToggle}
+                onPress={() => setShowTextModelCatalog((expanded) => !expanded)}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  showTextModelCatalog
+                    ? 'Recolher modelos disponíveis'
+                    : 'Expandir modelos disponíveis'
+                }
+              >
+                <Text style={styles.modelListToggleText}>
+                  Modelos disponíveis ({textModels.length})
+                </Text>
+                <Ionicons
+                  name={showTextModelCatalog ? 'chevron-up' : 'chevron-down'}
+                  size={20}
+                  color={PALETTE.neon}
+                />
+              </Pressable>
+              {showTextModelCatalog && (
+                <View style={styles.modelList}>
+                  {textModels
+                    .filter((model) => !settings.textVisionModels.includes(model.id))
+                    .map((model) => (
+                      <View key={model.id} style={styles.modelRow}>
+                        <View style={styles.modelInfo}>
+                          <Text style={styles.modelName}>{model.displayName}</Text>
+                          <Text style={styles.modelId}>{model.id}</Text>
+                          <Text style={styles.modelDescription}>
+                            {modelDescription(model, model.id)}
+                          </Text>
+                          {model.inputTokenLimit && (
+                            <Text style={styles.modelLimits}>
+                              Contexto: {model.inputTokenLimit.toLocaleString('pt-BR')} tokens
+                              {model.outputTokenLimit
+                                ? ` · Saída: ${model.outputTokenLimit.toLocaleString('pt-BR')}`
+                                : ''}
+                            </Text>
+                          )}
+                        </View>
+                        <Pressable
+                          style={styles.modelAddButton}
+                          onPress={() => addTextModel(model.id)}
+                          accessibilityLabel={`Adicionar ${model.displayName} como fallback`}
+                        >
+                          <Ionicons name="add" size={18} color="#05150c" />
+                        </Pressable>
+                      </View>
+                    ))}
+                  {textModels.every((model) => settings.textVisionModels.includes(model.id)) && (
+                    <Text style={styles.helperText}>Todos os modelos disponíveis já foram adicionados.</Text>
+                  )}
+                </View>
+              )}
+            </>
+          ) : (
+            <Text style={styles.helperText}>
+              Teste a chave da API para carregar os modelos disponíveis para sua conta.
+            </Text>
           )}
 
-          <Text style={styles.fieldLabel}>Modelo Gemini Live (Tempo Real WebSocket)</Text>
+          <Text style={styles.fieldLabel}>Modelo de voz em tempo real (Gemini Live)</Text>
+          <Text style={styles.helperText}>
+            Este modelo processa áudio em uma sessão ao vivo por WebSocket; não transcreve clipes
+            gravados. O modo Live aceita um modelo por conexão e não usa a lista de fallback acima.
+          </Text>
           <TextInput
             style={styles.input}
             value={settings.liveModel}
@@ -207,43 +354,65 @@ export default function SettingsScreen() {
             autoCorrect={false}
           />
           {liveModels.length > 0 && (
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipScroll}>
-              {liveModels.slice(0, 8).map((m) => (
-                <Pressable
-                  key={m.id}
-                  style={[styles.chip, settings.liveModel === m.id && styles.chipActive]}
-                  onPress={() => void updateSettings({ liveModel: m.id })}
-                >
-                  <Text
-                    style={[
-                      styles.chipText,
-                      settings.liveModel === m.id && styles.chipTextActive,
-                    ]}
-                  >
-                    {m.id}
-                  </Text>
-                </Pressable>
-              ))}
-            </ScrollView>
+            <>
+              <Pressable
+                style={styles.modelListToggle}
+                onPress={() => setShowLiveModelCatalog((expanded) => !expanded)}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  showLiveModelCatalog
+                    ? 'Recolher modelos Gemini Live'
+                    : 'Expandir modelos Gemini Live'
+                }
+              >
+                <Text style={styles.modelListToggleText}>
+                  Modelos Gemini Live disponíveis ({liveModels.length})
+                </Text>
+                <Ionicons
+                  name={showLiveModelCatalog ? 'chevron-up' : 'chevron-down'}
+                  size={20}
+                  color={PALETTE.neon}
+                />
+              </Pressable>
+              {showLiveModelCatalog && (
+                <View style={styles.modelList}>
+                  {liveModels.map((model) => (
+                    <View key={model.id} style={styles.modelRow}>
+                      <View style={styles.modelInfo}>
+                        <Text style={styles.modelName}>{model.displayName}</Text>
+                        <Text style={styles.modelId}>{model.id}</Text>
+                        <Text style={styles.modelDescription}>
+                          {modelDescription(model, model.id)}
+                        </Text>
+                      </View>
+                      <Pressable
+                        style={[
+                          styles.modelAddButton,
+                          settings.liveModel === model.id && styles.modelSelectedButton,
+                        ]}
+                        onPress={() => void updateSettings({ liveModel: model.id })}
+                        accessibilityLabel={`Selecionar ${model.displayName} para Gemini Live`}
+                      >
+                        <Ionicons
+                          name={settings.liveModel === model.id ? 'checkmark' : 'add'}
+                          size={18}
+                          color="#05150c"
+                        />
+                      </Pressable>
+                    </View>
+                  ))}
+                </View>
+              )}
+            </>
           )}
         </View>
 
-        {/* SECTION: BEHAVIOR & WAKE WORD */}
+        {/* SECTION: PERSONALITY */}
         <View style={styles.card}>
           <View style={styles.cardHeader}>
             <Ionicons name="happy-outline" size={18} color={PALETTE.neon} />
-            <Text style={styles.cardTitle}>Comportamento & Wake Word</Text>
+            <Text style={styles.cardTitle}>Personalidade do BMO</Text>
           </View>
-
-          <Text style={styles.fieldLabel}>Palavras de ativação (separadas por vírgula)</Text>
-          <TextInput
-            style={styles.input}
-            value={wakeWordsInput}
-            onChangeText={setWakeWordsInput}
-            onBlur={handleWakeWordsBlur}
-            placeholder="BMO, Bimo, Beemo"
-            placeholderTextColor="#547f69"
-          />
 
           <Text style={styles.fieldLabel}>Personalidade</Text>
           <View style={styles.gridOptions}>
@@ -321,17 +490,6 @@ export default function SettingsScreen() {
             />
           </View>
 
-          <View style={styles.switchRow}>
-            <Text style={styles.switchLabel}>
-              Detectar Wake Word (&ldquo;BMO&rdquo;/&ldquo;Bimo&rdquo;)
-            </Text>
-            <Switch
-              value={settings.wakeWordEnabled}
-              onValueChange={(v) => void updateSettings({ wakeWordEnabled: v })}
-              trackColor={{ false: '#1b3d2c', true: PALETTE.neon }}
-              thumbColor="#05150c"
-            />
-          </View>
         </View>
 
         {/* SECTION: CAMERA & BROWSER INTEGRATIONS */}
@@ -601,9 +759,6 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     fontSize: 12,
   },
-  chipScroll: {
-    flexGrow: 0,
-  },
   chipRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -629,6 +784,97 @@ const styles = StyleSheet.create({
   },
   chipTextActive: {
     color: '#05150c',
+  },
+  modelList: {
+    gap: 8,
+  },
+  modelListToggle: {
+    minHeight: 40,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    backgroundColor: '#0c261a',
+    borderWidth: 1,
+    borderColor: '#1f543b',
+  },
+  modelListToggleText: {
+    color: PALETTE.neon,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  modelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 10,
+    borderRadius: 10,
+    backgroundColor: '#06150e',
+    borderWidth: 1,
+    borderColor: '#1e543b',
+  },
+  modelInfo: {
+    flex: 1,
+    gap: 3,
+  },
+  modelOrderBadge: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: PALETTE.neon,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modelOrderText: {
+    color: '#05150c',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  modelName: {
+    color: '#ebfff4',
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  modelId: {
+    color: '#70b18e',
+    fontSize: 10,
+  },
+  modelDescription: {
+    color: '#b7ebd0',
+    fontSize: 11,
+    lineHeight: 15,
+  },
+  modelLimits: {
+    color: '#7fae94',
+    fontSize: 10,
+  },
+  modelControls: {
+    gap: 4,
+  },
+  modelIconButton: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#0f2d1f',
+    borderWidth: 1,
+    borderColor: '#1e543b',
+  },
+  modelIconButtonDisabled: {
+    opacity: 0.45,
+  },
+  modelAddButton: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: PALETTE.neon,
+  },
+  modelSelectedButton: {
+    backgroundColor: '#79e9a1',
   },
   gridOptions: {
     flexDirection: 'row',
