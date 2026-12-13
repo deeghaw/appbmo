@@ -96,7 +96,7 @@ export function getBmoToolDeclarations(settings: BmoSettings) {
       {
         name: 'browser_navigate',
         description:
-          'Abre uma URL no navegador interno do app ou faz uma pesquisa no Google (se receber um termo de busca ou URL).',
+          'Abre uma URL http/https no navegador interno do app ou faz uma pesquisa no Google (se receber um termo de busca ou URL). Endereços locais/privados podem ser bloqueados por segurança.',
         parameters: {
           type: 'OBJECT',
           properties: {
@@ -175,8 +175,99 @@ export function getBmoToolDeclarations(settings: BmoSettings) {
           },
           required: ['direction'],
         },
+      },
+      {
+        name: 'browser_press_key',
+        description:
+          'Envia uma tecla para o elemento focado na página (útil para Enter, Tab, Escape ou navegação por teclado).',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            key: {
+              type: 'STRING',
+              enum: ['Enter', 'Tab', 'Escape', 'ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Backspace'],
+              description: 'Tecla a enviar.',
+            },
+          },
+          required: ['key'],
+        },
+      },
+      {
+        name: 'browser_wait',
+        description:
+          'Aguarda um curto período para a página terminar de carregar ou uma animação terminar, e então devolve uma nova captura da tela.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            milliseconds: {
+              type: 'NUMBER',
+              description: 'Tempo de espera entre 250 e 5000 ms.',
+            },
+          },
+          required: ['milliseconds'],
+        },
+      },
+      {
+        name: 'browser_back',
+        description: 'Volta para a página anterior no histórico do navegador interno e captura a tela.',
+        parameters: { type: 'OBJECT', properties: {} },
+      },
+      {
+        name: 'browser_forward',
+        description: 'Avança para a próxima página no histórico do navegador interno e captura a tela.',
+        parameters: { type: 'OBJECT', properties: {} },
+      },
+      {
+        name: 'browser_reload',
+        description: 'Recarrega a página atual do navegador interno e captura a tela.',
+        parameters: { type: 'OBJECT', properties: {} },
       }
     );
+
+    if (settings.credentialsEnabled) {
+      declarations.push(
+        {
+          name: 'browser_login',
+          description:
+            'Faz login na página atual usando o cofre criptografado do dispositivo. Se não houver credencial salva para o site, abre um formulário seguro para o próprio usuário digitar usuário e senha (a senha nunca é enviada ao modelo). Nunca peça senha no chat: use esta ferramenta.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              reason: {
+                type: 'STRING',
+                description: 'Por que o login é necessário para concluir a tarefa.',
+              },
+              submit: {
+                type: 'BOOLEAN',
+                description: 'Se deve enviar o formulário de login após preencher (padrão: true).',
+              },
+            },
+            required: ['reason'],
+          },
+        },
+        {
+          name: 'browser_enter_verification_code',
+          description:
+            'Solicita ao usuário, em formulário seguro, o código de verificação/2FA exibido por SMS, e-mail ou app autenticador e preenche o campo OTP da página. O código não é armazenado.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              reason: {
+                type: 'STRING',
+                description: 'Motivo do código (ex.: confirmação em duas etapas do site).',
+              },
+            },
+            required: ['reason'],
+          },
+        },
+        {
+          name: 'browser_list_credentials',
+          description:
+            'Lista apenas os sites e usuários (mascarados) salvos no cofre criptografado, para saber onde já existe login disponível. Nunca retorna senhas.',
+          parameters: { type: 'OBJECT', properties: {} },
+        }
+      );
+    }
   }
 
   if (settings.webhookEnabled && settings.webhookUrl.trim()) {

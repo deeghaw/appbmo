@@ -7,16 +7,36 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { Platform } from 'react-native';
 import type { BmoMood } from '../components/bmo/bmoGeometry';
-import type { InternalBrowserHandle } from '../components/browser/InternalBrowserPanel';
+import {
+  type InternalBrowserHandle,
+  normalizeUrlOrSearch,
+} from '../components/browser/InternalBrowserPanel';
 import type { CameraVisionHandle } from '../components/vision/CameraVisionPanel';
 import { DEFAULT_BMO_SETTINGS } from '../config/defaults';
+import {
+  type SaveCredentialInput,
+  deleteCredential,
+  findCredentialForUrl,
+  getKnownSecrets,
+  listCredentialSummaries,
+  markCredentialUsed,
+  maskUsername,
+  saveCredential,
+} from '../services/credentialVault';
 import {
   type GeminiContent,
   type GeminiPart,
   generateGeminiContentWithFallback,
 } from '../services/geminiApi';
 import { GeminiLiveClient, type LiveToolCall } from '../services/geminiLive';
+import {
+  classifySensitiveAction,
+  evaluateToolSafety,
+  extractHostname,
+  looksLikeSecretInMessage,
+} from '../services/safetyGuard';
 import {
   clearChatHistory,
   loadApiKey,
@@ -27,7 +47,15 @@ import {
   saveSettings,
 } from '../services/secureStorage';
 import { BmoTtsService } from '../services/ttsService';
-import type { BmoSettings, BrowserSnapshot, ChatMessage } from '../types/bmo';
+import type {
+  BmoSettings,
+  BrowserSnapshot,
+  ChatMessage,
+  ConfirmationRequest,
+  CredentialPromptRequest,
+  CredentialPromptResult,
+  VaultCredentialSummary,
+} from '../types/bmo';
 
 interface BmoContextValue {
   ready: boolean;
@@ -64,15 +92,46 @@ interface BmoContextValue {
   stopSpeaking: () => void;
   toggleGeminiLive: () => void;
   sendLiveAudioPcm: (base64Pcm16k: string) => void;
+
+  // Secure credential prompt (agent pauses until the user answers)
+  credentialPrompt: CredentialPromptRequest | null;
+  submitCredentialPrompt: (result: CredentialPromptResult) => void;
+  cancelCredentialPrompt: () => void;
+
+  // Explicit approval for sensitive/irreversible actions
+  confirmationPrompt: ConfirmationRequest | null;
+  approveConfirmation: () => void;
+  denyConfirmation: () => void;
+
+  // Vault management (settings screen)
+  listSavedCredentials: () => Promise<VaultCredentialSummary[]>;
+  saveVaultCredential: (input: SaveCredentialInput) => Promise<void>;
+  deleteVaultCredential: (id: string) => Promise<void>;
 }
 
 const BmoContext = createContext<BmoContextValue | null>(null);
 
-const SENSITIVE_ACTION_PATTERN =
-  /\b(comprar|finalizar compra|pagar|checkout|buy now|place order|confirmar pagamento|excluir conta|deletar|delete account|transferir|pix)\b/i;
+const CREDENTIAL_PROMPT_TIMEOUT_MS = 180_000;
+const CONFIRMATION_TIMEOUT_MS = 90_000;
 
 function makeId(): string {
   return `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function browserResponseFromSnapshot(snap: BrowserSnapshot, limit = 25): Record<string, unknown> {
+  return {
+    ok: true,
+    url: snap.url,
+    title: snap.title,
+    textSummary: snap.textSummary,
+    hasPasswordField: !!snap.hasPasswordField,
+    hasCaptcha: !!snap.hasCaptcha,
+    interactiveElements: snap.elements.slice(0, limit),
+  };
 }
 
 function toGeminiHistory(messages: ChatMessage[]): GeminiContent[] {
@@ -81,7 +140,13 @@ function toGeminiHistory(messages: ChatMessage[]): GeminiContent[] {
     .slice(-16)
     .map((m) => ({
       role: m.role === 'bmo' ? 'model' : 'user',
-      parts: [{ text: m.text }],
+      parts: [
+        {
+          text: looksLikeSecretInMessage(m.text)
+            ? '[mensagem removida por conter possível senha/código]'
+            : m.text,
+        },
+      ],
     }));
 }
 
@@ -99,6 +164,16 @@ export const BmoProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [cameraVisible, setCameraVisible] = useState(false);
   const [browserVisible, setBrowserVisible] = useState(false);
+
+  const [credentialPrompt, setCredentialPrompt] = useState<CredentialPromptRequest | null>(null);
+  const credentialResolverRef = useRef<
+    ((result: CredentialPromptResult | null) => void) | null
+  >(null);
+  const credentialTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const [confirmationPrompt, setConfirmationPrompt] = useState<ConfirmationRequest | null>(null);
+  const confirmationResolverRef = useRef<((approved: boolean) => void) | null>(null);
+  const confirmationTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const cameraRef = useRef<CameraVisionHandle | null>(null);
   const browserRef = useRef<InternalBrowserHandle | null>(null);
@@ -178,6 +253,105 @@ export const BmoProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, []);
 
+  /**
+   * Opens a secure in-app form and resolves only when the user submits or
+   * cancels. The secret goes straight to the vault/browser panel; it is never
+   * returned to the model.
+   */
+  const requestCredentialInput = useCallback(
+    (request: Omit<CredentialPromptRequest, 'id'>): Promise<CredentialPromptResult | null> => {
+      return new Promise((resolve) => {
+        if (credentialTimeoutRef.current) {
+          clearTimeout(credentialTimeoutRef.current);
+          credentialTimeoutRef.current = null;
+        }
+        const previous = credentialResolverRef.current;
+        credentialResolverRef.current = null;
+        previous?.(null);
+
+        credentialResolverRef.current = resolve;
+        setCredentialPrompt({ ...request, id: makeId() });
+        credentialTimeoutRef.current = setTimeout(() => {
+          credentialResolverRef.current = null;
+          credentialTimeoutRef.current = null;
+          setCredentialPrompt(null);
+          resolve(null);
+        }, CREDENTIAL_PROMPT_TIMEOUT_MS);
+      });
+    },
+    []
+  );
+
+  const settleCredentialPrompt = useCallback((result: CredentialPromptResult | null) => {
+    if (credentialTimeoutRef.current) {
+      clearTimeout(credentialTimeoutRef.current);
+      credentialTimeoutRef.current = null;
+    }
+    const resolve = credentialResolverRef.current;
+    credentialResolverRef.current = null;
+    setCredentialPrompt(null);
+    resolve?.(result);
+  }, []);
+
+  const submitCredentialPrompt = useCallback(
+    (result: CredentialPromptResult) => settleCredentialPrompt(result),
+    [settleCredentialPrompt]
+  );
+
+  const cancelCredentialPrompt = useCallback(
+    () => settleCredentialPrompt(null),
+    [settleCredentialPrompt]
+  );
+
+  /** Pauses sensitive/irreversible actions until the user explicitly approves. */
+  const requestUserConfirmation = useCallback(
+    (request: Omit<ConfirmationRequest, 'id'>): Promise<boolean> => {
+      return new Promise((resolve) => {
+        if (confirmationTimeoutRef.current) {
+          clearTimeout(confirmationTimeoutRef.current);
+          confirmationTimeoutRef.current = null;
+        }
+        const previous = confirmationResolverRef.current;
+        confirmationResolverRef.current = null;
+        previous?.(false);
+
+        confirmationResolverRef.current = resolve;
+        setConfirmationPrompt({ ...request, id: makeId() });
+        confirmationTimeoutRef.current = setTimeout(() => {
+          confirmationResolverRef.current = null;
+          confirmationTimeoutRef.current = null;
+          setConfirmationPrompt(null);
+          resolve(false);
+        }, CONFIRMATION_TIMEOUT_MS);
+      });
+    },
+    []
+  );
+
+  const settleConfirmation = useCallback((approved: boolean) => {
+    if (confirmationTimeoutRef.current) {
+      clearTimeout(confirmationTimeoutRef.current);
+      confirmationTimeoutRef.current = null;
+    }
+    const resolve = confirmationResolverRef.current;
+    confirmationResolverRef.current = null;
+    setConfirmationPrompt(null);
+    resolve?.(approved);
+  }, []);
+
+  const approveConfirmation = useCallback(() => settleConfirmation(true), [settleConfirmation]);
+  const denyConfirmation = useCallback(() => settleConfirmation(false), [settleConfirmation]);
+
+  useEffect(
+    () => () => {
+      if (credentialTimeoutRef.current) clearTimeout(credentialTimeoutRef.current);
+      if (confirmationTimeoutRef.current) clearTimeout(confirmationTimeoutRef.current);
+      credentialResolverRef.current?.(null);
+      confirmationResolverRef.current?.(false);
+    },
+    []
+  );
+
   const executeToolCall = useCallback(
     async (
       name: string,
@@ -208,21 +382,91 @@ export const BmoProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
       }
 
+      if (name === 'browser_list_credentials') {
+        if (!settingsRef.current.credentialsEnabled) {
+          return {
+            response: { ok: false, error: 'Cofre de credenciais desativado nas configurações.' },
+          };
+        }
+        const summaries = await listCredentialSummaries();
+        return {
+          response: {
+            ok: true,
+            credentials: summaries.map((item) => ({
+              site: item.site,
+              label: item.label,
+              username: item.usernameMasked,
+              lastUsedAt: item.lastUsedAt ?? null,
+            })),
+            securityNote: 'Apenas sites e usuários mascarados. Senhas nunca são expostas.',
+          },
+        };
+      }
+
+      if (name === 'send_webhook') {
+        const webhookUrl = settingsRef.current.webhookUrl.trim();
+        if (!settingsRef.current.webhookEnabled || !webhookUrl) {
+          return { response: { ok: false, error: 'Webhook não configurado.' } };
+        }
+        const event = String(args.event ?? 'bmo_event');
+        const payload = String(args.payloadJson ?? '{}');
+        const safety = evaluateToolSafety({ action: 'webhook', text: `${event} ${payload}` });
+        if (safety.blocked) {
+          return {
+            response: { ok: false, blocked: true, category: safety.category, error: safety.reason },
+          };
+        }
+        const knownSecrets = await getKnownSecrets();
+        if (knownSecrets.some((secret) => payload.includes(secret))) {
+          return {
+            response: {
+              ok: false,
+              blocked: true,
+              category: 'credential_exfiltration',
+              error: 'Bloqueado: o payload contém uma credencial do cofre.',
+            },
+          };
+        }
+        try {
+          const res = await fetch(webhookUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              event,
+              payload,
+              timestamp: Date.now(),
+            }),
+          });
+          return { response: { ok: res.ok, status: res.status } };
+        } catch (e) {
+          return { response: { ok: false, error: e instanceof Error ? e.message : 'Erro HTTP' } };
+        }
+      }
+
       if (!settingsRef.current.browserEnabled) {
         return { response: { ok: false, error: 'Navegador interno desativado nas configurações.' } };
       }
 
-      if (
-        name === 'browser_navigate' ||
-        name === 'browser_observe' ||
-        name === 'browser_click' ||
-        name === 'browser_type' ||
-        name === 'browser_scroll'
-      ) {
+      const browserToolNames = new Set([
+        'browser_navigate',
+        'browser_observe',
+        'browser_click',
+        'browser_type',
+        'browser_scroll',
+        'browser_press_key',
+        'browser_wait',
+        'browser_back',
+        'browser_forward',
+        'browser_reload',
+        'browser_login',
+        'browser_enter_verification_code',
+      ]);
+
+      if (browserToolNames.has(name)) {
         setMood('browsing');
         if (!browserVisible) {
           setBrowserVisible(true);
-          await new Promise((r) => setTimeout(r, 500));
+          await sleep(500);
         }
       }
 
@@ -233,18 +477,43 @@ export const BmoProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
       }
 
+      const askSensitiveApproval = async (
+        text: string,
+        actionLabel: string,
+        site: string
+      ): Promise<boolean> => {
+        if (!settingsRef.current.requireConfirmSensitiveActions) return true;
+        const sensitive = classifySensitiveAction(text);
+        if (!sensitive) return true;
+        setAgentStatusText('Aguardando sua confirmação...');
+        const approved = await requestUserConfirmation({
+          title: 'Ação sensível detectada',
+          message: `O BMO quer ${sensitive.label} em ${site || 'site aberto'}.\n\nTrecho: "${text.slice(0, 160)}"\n\nDeseja permitir?`,
+          confirmLabel: 'Permitir ação',
+          danger: true,
+        });
+        setAgentStatusText(approved ? 'Ação autorizada por você.' : 'Ação cancelada por você.');
+        return approved;
+      };
+
       if (name === 'browser_navigate') {
         const urlOrQuery = String(args.urlOrQuery ?? '');
+        const targetUrl = normalizeUrlOrSearch(urlOrQuery);
+        const safety = evaluateToolSafety({
+          action: 'navigate',
+          text: urlOrQuery,
+          url: targetUrl,
+          blockPrivateNetwork: settingsRef.current.browserBlockPrivateNetwork,
+        });
+        if (safety.blocked) {
+          return {
+            response: { ok: false, blocked: true, category: safety.category, error: safety.reason },
+          };
+        }
         setAgentStatusText(`Abrindo: ${urlOrQuery.slice(0, 38)}...`);
         const snap = await browser.navigate(urlOrQuery);
         return {
-          response: {
-            ok: true,
-            url: snap.url,
-            title: snap.title,
-            textSummary: snap.textSummary,
-            interactiveElements: snap.elements.slice(0, 25),
-          },
+          response: browserResponseFromSnapshot(snap),
           imageBase64: snap.screenshotBase64,
         };
       }
@@ -253,28 +522,31 @@ export const BmoProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setAgentStatusText('Analisando tela do navegador (Visão Computacional)...');
         const snap = await browser.observe();
         return {
-          response: {
-            ok: true,
-            url: snap.url,
-            title: snap.title,
-            textSummary: snap.textSummary,
-            interactiveElements: snap.elements.slice(0, 25),
-          },
+          response: browserResponseFromSnapshot(snap),
           imageBase64: snap.screenshotBase64,
         };
       }
 
       if (name === 'browser_click') {
         const target = String(args.target ?? '');
-        if (
-          settingsRef.current.requireConfirmSensitiveActions &&
-          SENSITIVE_ACTION_PATTERN.test(target)
-        ) {
+        const safety = evaluateToolSafety({ action: 'click', text: target });
+        if (safety.blocked) {
+          return {
+            response: { ok: false, blocked: true, category: safety.category, error: safety.reason },
+          };
+        }
+        const location = await browser.getLocation();
+        const allowed = await askSensitiveApproval(
+          target,
+          'executar esta ação',
+          location.host
+        );
+        if (!allowed) {
           return {
             response: {
               ok: false,
-              requiresUserConfirmation: true,
-              error: `Ação sensível bloqueada ("${target}"). Peça confirmação explícita ao usuário antes de prosseguir.`,
+              canceled: true,
+              error: 'Ação sensível não autorizada pelo usuário. Não tente novamente sem pedir permissão.',
             },
           };
         }
@@ -282,14 +554,7 @@ export const BmoProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const clickMsg = await browser.clickTarget(target);
         const snap = await browser.observe();
         return {
-          response: {
-            ok: true,
-            actionResult: clickMsg,
-            url: snap.url,
-            title: snap.title,
-            textSummary: snap.textSummary,
-            interactiveElements: snap.elements.slice(0, 20),
-          },
+          response: { ...browserResponseFromSnapshot(snap, 20), actionResult: clickMsg },
           imageBase64: snap.screenshotBase64,
         };
       }
@@ -298,18 +563,62 @@ export const BmoProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const target = String(args.target ?? '');
         const text = String(args.text ?? '');
         const submit = args.submit !== false;
+
+        const safety = evaluateToolSafety({ action: 'type', text: `${target} ${text}` });
+        if (safety.blocked) {
+          return {
+            response: { ok: false, blocked: true, category: safety.category, error: safety.reason },
+          };
+        }
+
+        // Backstop against secret exfiltration: the model never knows vault
+        // secrets, but a manipulated model could try to type them elsewhere.
+        const knownSecrets = await getKnownSecrets();
+        if (knownSecrets.some((secret) => text.includes(secret))) {
+          return {
+            response: {
+              ok: false,
+              blocked: true,
+              category: 'credential_exfiltration',
+              error:
+                'Bloqueado: esse texto contém uma credencial do cofre. Use browser_login para preencher logins.',
+            },
+          };
+        }
+
+        if (submit) {
+          const location = await browser.getLocation();
+          const allowed = await askSensitiveApproval(
+            `${target} ${text}`,
+            'enviar este formulário',
+            location.host
+          );
+          if (!allowed) {
+            return {
+              response: {
+                ok: false,
+                canceled: true,
+                error: 'Envio não autorizado pelo usuário. Não tente novamente sem permissão.',
+              },
+            };
+          }
+        }
+
         setAgentStatusText(`Digitando "${text.slice(0, 25)}"...`);
         const typeMsg = await browser.typeTarget(target, text, submit);
+        if (typeMsg.startsWith('BLOQUEADO::')) {
+          return {
+            response: {
+              ok: false,
+              blocked: true,
+              category: 'password_field',
+              error: typeMsg.slice('BLOQUEADO::'.length),
+            },
+          };
+        }
         const snap = await browser.observe();
         return {
-          response: {
-            ok: true,
-            actionResult: typeMsg,
-            url: snap.url,
-            title: snap.title,
-            textSummary: snap.textSummary,
-            interactiveElements: snap.elements.slice(0, 20),
-          },
+          response: { ...browserResponseFromSnapshot(snap, 20), actionResult: typeMsg },
           imageBase64: snap.screenshotBase64,
         };
       }
@@ -320,41 +629,261 @@ export const BmoProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const scrollMsg = await browser.scroll(dir);
         const snap = await browser.observe();
         return {
+          response: { ...browserResponseFromSnapshot(snap, 20), actionResult: scrollMsg },
+          imageBase64: snap.screenshotBase64,
+        };
+      }
+
+      if (name === 'browser_press_key') {
+        const allowedKeys = new Set([
+          'Enter',
+          'Tab',
+          'Escape',
+          'ArrowDown',
+          'ArrowUp',
+          'PageDown',
+          'PageUp',
+          'Backspace',
+        ]);
+        const key = String(args.key ?? 'Enter');
+        if (!allowedKeys.has(key)) {
+          return { response: { ok: false, error: `Tecla não suportada: ${key}` } };
+        }
+        setAgentStatusText(`Enviando tecla ${key}...`);
+        const result = await browser.pressKey(key);
+        await sleep(600);
+        const snap = await browser.observe();
+        return {
+          response: { ...browserResponseFromSnapshot(snap, 20), actionResult: result },
+          imageBase64: snap.screenshotBase64,
+        };
+      }
+
+      if (name === 'browser_wait') {
+        const requested = Number(args.milliseconds);
+        const ms = Number.isFinite(requested)
+          ? Math.max(250, Math.min(5000, Math.round(requested)))
+          : 1200;
+        setAgentStatusText(`Aguardando ${ms} ms...`);
+        await sleep(ms);
+        const snap = await browser.observe();
+        return {
+          response: browserResponseFromSnapshot(snap),
+          imageBase64: snap.screenshotBase64,
+        };
+      }
+
+      if (name === 'browser_back' || name === 'browser_forward' || name === 'browser_reload') {
+        const label =
+          name === 'browser_back' ? 'Voltando' : name === 'browser_forward' ? 'Avançando' : 'Recarregando';
+        setAgentStatusText(`${label}...`);
+        const result =
+          name === 'browser_back'
+            ? await browser.goBack()
+            : name === 'browser_forward'
+              ? await browser.goForward()
+              : await browser.reload();
+        const snap = await browser.observe();
+        return {
+          response: { ...browserResponseFromSnapshot(snap), actionResult: result },
+          imageBase64: snap.screenshotBase64,
+        };
+      }
+
+      if (name === 'browser_login') {
+        if (!settingsRef.current.credentialsEnabled) {
+          return {
+            response: { ok: false, error: 'Cofre de credenciais desativado nas configurações.' },
+          };
+        }
+        if (Platform.OS === 'web') {
+          return {
+            response: {
+              ok: false,
+              error:
+                'O preenchimento automático de login está disponível no app Android/iOS. Na versão Web o navegador interno é apenas um preview.',
+            },
+          };
+        }
+        const submit = args.submit !== false;
+        let location = await browser.getLocation();
+        if (!/^https:\/\//i.test(location.url)) {
+          return {
+            response: {
+              ok: false,
+              blocked: true,
+              category: 'insecure_connection',
+              error:
+                'Login bloqueado: a página não está em HTTPS. Credenciais só são preenchidas em conexões seguras.',
+            },
+          };
+        }
+        if (location.hasCaptcha) {
+          return {
+            response: {
+              ok: false,
+              captchaDetected: true,
+              error:
+                'CAPTCHA detectado. O BMO não tenta contornar CAPTCHA: peça ao usuário para resolver manualmente e depois chamar browser_observe.',
+            },
+          };
+        }
+
+        let credential: { id?: string; username: string; secret: string } | null =
+          await findCredentialForUrl(location.url);
+        let vaultWarning = '';
+
+        if (!credential) {
+          const site = location.host || extractHostname(location.url);
+          setAgentStatusText('Aguardando você informar o login com segurança...');
+          const input = await requestCredentialInput({
+            kind: 'login',
+            site,
+            label: location.title || site,
+            reason: `Para continuar em ${site}, o BMO precisa do seu login. O valor não é enviado à IA.`,
+            allowRemember: true,
+          });
+          if (!input) {
+            return {
+              response: {
+                ok: false,
+                canceled: true,
+                error: 'O usuário cancelou o fornecimento das credenciais.',
+              },
+            };
+          }
+          if (input.remember) {
+            try {
+              const saved = await saveCredential({
+                site,
+                label: location.title || site,
+                username: input.username,
+                secret: input.secret,
+              });
+              credential = { id: saved.id, username: saved.username, secret: saved.secret };
+            } catch (err) {
+              // The login can still proceed with an in-memory credential; only
+              // "remember" is lost.
+              vaultWarning =
+                err instanceof Error
+                  ? `Não foi possível salvar no cofre: ${err.message}`
+                  : 'Não foi possível salvar no cofre.';
+              credential = { username: input.username, secret: input.secret };
+            }
+          } else {
+            credential = { username: input.username, secret: input.secret };
+          }
+        }
+
+        setAgentStatusText('Preenchendo login com o cofre seguro...');
+        let fill = await browser.fillLogin(credential.username, credential.secret, submit);
+
+        // Many sites split e-mail and password into two screens. If only the
+        // e-mail was filled, wait for the password step and retry once.
+        if (fill.ok && !fill.filledPassword) {
+          await sleep(1500);
+          location = await browser.getLocation();
+          if (location.hasPasswordField) {
+            fill = await browser.fillLogin(credential.username, credential.secret, submit);
+          }
+        }
+
+        if (!fill.ok) {
+          return {
+            response: {
+              ok: false,
+              error: `${fill.message} Use browser_observe para ver a tela e confirmar o formulário.`,
+            },
+          };
+        }
+
+        if (credential.id) void markCredentialUsed(credential.id);
+        await sleep(800);
+        const snap = await browser.observe();
+        return {
           response: {
+            ...browserResponseFromSnapshot(snap),
             ok: true,
-            actionResult: scrollMsg,
-            url: snap.url,
-            textSummary: snap.textSummary,
-            interactiveElements: snap.elements.slice(0, 20),
+            actionResult: fill.message,
+            loggedInAs: maskUsername(credential.username),
+            vaultWarning: vaultWarning || undefined,
+            securityNote:
+              'Login preenchido pelo cofre criptografado. A senha nunca foi enviada ao modelo.',
           },
           imageBase64: snap.screenshotBase64,
         };
       }
 
-      if (name === 'send_webhook') {
-        const webhookUrl = settingsRef.current.webhookUrl.trim();
-        if (!settingsRef.current.webhookEnabled || !webhookUrl) {
-          return { response: { ok: false, error: 'Webhook não configurado.' } };
+      if (name === 'browser_enter_verification_code') {
+        if (!settingsRef.current.credentialsEnabled) {
+          return {
+            response: { ok: false, error: 'Cofre de credenciais desativado nas configurações.' },
+          };
         }
-        try {
-          const res = await fetch(webhookUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              event: String(args.event ?? 'bmo_event'),
-              payload: String(args.payloadJson ?? '{}'),
-              timestamp: Date.now(),
-            }),
-          });
-          return { response: { ok: res.ok, status: res.status } };
-        } catch (e) {
-          return { response: { ok: false, error: e instanceof Error ? e.message : 'Erro HTTP' } };
+        if (Platform.OS === 'web') {
+          return {
+            response: {
+              ok: false,
+              error:
+                'O preenchimento de código 2FA está disponível apenas no app Android/iOS.',
+            },
+          };
         }
+        const location = await browser.getLocation();
+        if (!/^https:\/\//i.test(location.url)) {
+          return {
+            response: {
+              ok: false,
+              blocked: true,
+              category: 'insecure_connection',
+              error:
+                'Código bloqueado: a página não está em HTTPS. Códigos só são preenchidos em conexões seguras.',
+            },
+          };
+        }
+        const site = location.host || extractHostname(location.url);
+        setAgentStatusText('Aguardando o código de verificação...');
+        const input = await requestCredentialInput({
+          kind: 'verification_code',
+          site,
+          label: location.title || site,
+          reason: `Digite o código de verificação/2FA de ${site}. Ele é usado uma vez e não é armazenado.`,
+          allowRemember: false,
+        });
+        if (!input) {
+          return {
+            response: {
+              ok: false,
+              canceled: true,
+              error: 'O usuário cancelou o fornecimento do código de verificação.',
+            },
+          };
+        }
+        const fill = await browser.fillVerificationCode(input.secret, true);
+        if (!fill.ok) {
+          return {
+            response: {
+              ok: false,
+              error: `${fill.message} Peça ao usuário para conferir o código ou use browser_observe.`,
+            },
+          };
+        }
+        await sleep(900);
+        const snap = await browser.observe();
+        return {
+          response: {
+            ...browserResponseFromSnapshot(snap),
+            ok: true,
+            actionResult: fill.message,
+            securityNote: 'Código de verificação usado uma vez e não armazenado.',
+          },
+          imageBase64: snap.screenshotBase64,
+        };
       }
 
       return { response: { ok: false, error: `Ferramenta desconhecida: ${name}` } };
     },
-    [browserVisible, cameraVisible]
+    [browserVisible, cameraVisible, requestCredentialInput, requestUserConfirmation]
   );
 
   // Initialize Gemini Live client in effect (keeps render pure)
@@ -488,6 +1017,54 @@ export const BmoProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const trimmed = text.trim();
       if (!trimmed && !options?.imageBase64 && !options?.browserSnapshot) return;
 
+      // Never forward passwords/OTPs typed in chat to the Gemini API.
+      if (trimmed && looksLikeSecretInMessage(trimmed)) {
+        const warnText =
+          'Ops! Por segurança eu não recebo senhas ou códigos pelo chat. Quando eu precisar de um login, vou abrir um formulário protegido e a informação vai direto para o cofre criptografado do aparelho.';
+        appendMessage({
+          id: makeId(),
+          role: 'system',
+          text: 'Mensagem bloqueada: continha uma possível senha/código e não foi enviada para a IA.',
+          timestamp: Date.now(),
+          source: 'system',
+        });
+        appendMessage({
+          id: makeId(),
+          role: 'bmo',
+          text: warnText,
+          timestamp: Date.now(),
+        });
+        setMood('alert');
+        ttsRef.current?.enqueueText(warnText);
+        return;
+      }
+
+      // Deterministic refusal for clearly illegal/dangerous requests, even if
+      // the model would otherwise comply.
+      if (trimmed) {
+        const intent = evaluateToolSafety({ action: 'type', text: trimmed });
+        if (intent.blocked) {
+          const refusal =
+            'Não posso ajudar com isso. Essa atividade parece ilegal ou perigosa, então não vou executá-la nem orientar como fazê-la. Posso ajudar com uma alternativa legal e segura, se você quiser.';
+          appendMessage({
+            id: makeId(),
+            role: 'system',
+            text: `Pedido bloqueado localmente pelo filtro de segurança (${intent.category ?? 'risco'}).`,
+            timestamp: Date.now(),
+            source: 'system',
+          });
+          appendMessage({
+            id: makeId(),
+            role: 'bmo',
+            text: refusal,
+            timestamp: Date.now(),
+          });
+          setMood('alert');
+          ttsRef.current?.enqueueText(refusal);
+          return;
+        }
+      }
+
       const userMsg: ChatMessage = {
         id: makeId(),
         role: 'user',
@@ -555,7 +1132,7 @@ export const BmoProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           { role: 'user', parts: userParts },
         ];
 
-        const maxSteps = Math.max(1, Math.min(12, settingsRef.current.browserMaxSteps));
+        const maxSteps = Math.max(1, Math.min(20, settingsRef.current.browserMaxSteps));
         let finalReply = '';
         let stepToolsUsed: string[] = [];
 
@@ -741,6 +1318,14 @@ export const BmoProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     ttsRef.current?.stopAll();
   }, []);
 
+  const listSavedCredentials = useCallback(() => listCredentialSummaries(), []);
+  const saveVaultCredential = useCallback(async (input: SaveCredentialInput) => {
+    await saveCredential(input);
+  }, []);
+  const deleteVaultCredential = useCallback(async (id: string) => {
+    await deleteCredential(id);
+  }, []);
+
   const value = useMemo<BmoContextValue>(
     () => ({
       ready,
@@ -774,6 +1359,15 @@ export const BmoProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       stopSpeaking,
       toggleGeminiLive,
       sendLiveAudioPcm,
+      credentialPrompt,
+      submitCredentialPrompt,
+      cancelCredentialPrompt,
+      confirmationPrompt,
+      approveConfirmation,
+      denyConfirmation,
+      listSavedCredentials,
+      saveVaultCredential,
+      deleteVaultCredential,
     }),
       [
         agentStatusText,
@@ -781,20 +1375,29 @@ export const BmoProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         analyzeBrowserScreen,
         analyzeCameraScene,
         apiKey,
+        approveConfirmation,
         browserVisible,
         busy,
         cameraVisible,
+        cancelCredentialPrompt,
         clearMessages,
+        confirmationPrompt,
+        credentialPrompt,
+        deleteVaultCredential,
+        denyConfirmation,
+        listSavedCredentials,
         liveConnected,
         messages,
         mood,
         mouthLevel,
         ready,
+        saveVaultCredential,
         sendLiveAudioPcm,
         sendUserMessage,
         settings,
         speaking,
         stopSpeaking,
+        submitCredentialPrompt,
         toggleGeminiLive,
         updateApiKey,
         updateSettings,

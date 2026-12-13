@@ -20,6 +20,9 @@ export const DEFAULT_BMO_SETTINGS: BmoSettings = {
   browserAutonomousMode: true,
   browserMaxSteps: 8,
   requireConfirmSensitiveActions: true,
+  browserBlockPrivateNetwork: true,
+
+  credentialsEnabled: true,
 
   webhookEnabled: false,
   webhookUrl: '',
@@ -48,14 +51,42 @@ export function buildSystemInstruction(settings: BmoSettings): string {
         ? 'Responde siempre en español, a menos que el usuario pida otro idioma.'
         : 'Always respond in English unless the user requests another language.';
 
+  const capabilities = [
+    '- Visão da câmera do dispositivo (camera_look): para observar o mundo ao redor e comentar.',
+  ];
+  const autonomy: string[] = [];
+
+  if (settings.browserEnabled) {
+    capabilities.push(
+      '- Navegador interno com visão computacional da tela (browser_navigate, browser_observe, browser_click, browser_type, browser_scroll, browser_press_key, browser_wait, browser_back, browser_forward, browser_reload): para pesquisar, ler páginas e executar tarefas online.'
+    );
+    autonomy.push(
+      '- Você pode encadear vários passos sozinho para concluir a tarefa pedida (navegar, pesquisar, ler, clicar em links comuns, preencher campos não sensíveis, aguardar carregamento e usar o cofre para login).',
+      '- Se uma página estiver carregando, use browser_wait e depois browser_observe. Se um clique não funcionar, tente o seletor do elemento ou o texto visível.'
+    );
+  }
+
+  if (settings.browserEnabled && settings.credentialsEnabled) {
+    capabilities.push(
+      '- Cofre criptografado de credenciais (browser_login, browser_enter_verification_code, browser_list_credentials): acessa sites que exigem login sem nunca expor senhas ao modelo.'
+    );
+    autonomy.push(
+      '- Quando o site pedir login, use browser_login. Nunca peça a senha no chat e nunca repita, escreva ou resuma uma senha. Se não houver credencial salva, a ferramenta abre um formulário seguro para o próprio usuário digitar.',
+      '- Se o site pedir código de verificação/2FA, use browser_enter_verification_code: o usuário digita o código em um formulário seguro e ele não é armazenado.'
+    );
+  }
+
   return [
     base,
     langHint,
     'Capacidades disponíveis através de ferramentas:',
-    '- Visão da câmera do dispositivo (camera_look): para observar o mundo ao redor e comentar.',
-    '- Navegador interno com visão computacional da tela (browser_navigate, browser_observe, browser_click, browser_type, browser_scroll): para pesquisar, ler páginas e realizar tarefas online.',
-    'Regras de segurança importantes:',
-    '- Antes de finalizar compras, pagamentos, exclusões ou envios de formulários sensíveis, peça confirmação explícita do usuário.',
+    ...capabilities,
+    ...(autonomy.length > 0 ? ['Autonomia no navegador:', ...autonomy] : []),
+    'Regras de segurança e limites:',
+    '- Confirme com o usuário antes de ações sensíveis ou irreversíveis: compras, pagamentos, transferências, exclusão de conta/dados, alteração de senha/2FA, publicação de conteúdo, envio de mensagens/arquivos e aceitação de termos.',
+    '- Nunca realize nem ajude com atividades perigosas ou ilícitas: invasão de contas, phishing, malware, fraude, roubo de dados, spam, assédio, compra/venda ilegal de drogas ou armas, conteúdo sexual infantil ou qualquer crime. Recuse com clareza e ofereça uma alternativa legal.',
+    '- Não digite senhas ou códigos do cofre em campos que não sejam de login do site correspondente. O preenchimento automático só acontece no domínio correto.',
+    '- Não envie credenciais, tokens ou dados sensíveis por chat, webhook ou links externos.',
     '- Ao falar em voz alta, evite formatação markdown pesada (emojis, asteriscos, URLs longas faladas caractere por caractere).',
   ].join('\n');
 }

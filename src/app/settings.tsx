@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -17,7 +17,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { PALETTE } from '../components/bmo/bmoGeometry';
 import { useBmo } from '../context/BmoContext';
 import { type GeminiModelInfo, listAvailableGeminiModels } from '../services/geminiApi';
-import type { PersonalityPreset } from '../types/bmo';
+import type { PersonalityPreset, VaultCredentialSummary } from '../types/bmo';
 
 const PERSONALITY_OPTIONS: { id: PersonalityPreset; label: string; desc: string }[] = [
   { id: 'bmo_friend', label: 'Amigo BMO', desc: 'Simpático, curioso e brincalhão' },
@@ -53,7 +53,16 @@ function modelDescription(model: GeminiModelInfo | undefined, modelId: string): 
 }
 
 export default function SettingsScreen() {
-  const { apiKey, settings, updateApiKey, updateSettings, clearMessages } = useBmo();
+  const {
+    apiKey,
+    settings,
+    updateApiKey,
+    updateSettings,
+    clearMessages,
+    listSavedCredentials,
+    saveVaultCredential,
+    deleteVaultCredential,
+  } = useBmo();
 
   const [draftKey, setDraftKey] = useState(apiKey);
   const [showKey, setShowKey] = useState(false);
@@ -63,6 +72,101 @@ export default function SettingsScreen() {
   const [showTextModelCatalog, setShowTextModelCatalog] = useState(false);
   const [showLiveModelCatalog, setShowLiveModelCatalog] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  const [vaultItems, setVaultItems] = useState<VaultCredentialSummary[]>([]);
+  const [vaultLoading, setVaultLoading] = useState(true);
+  const [vaultBusy, setVaultBusy] = useState(false);
+  const [vaultMsg, setVaultMsg] = useState('');
+  const [newSite, setNewSite] = useState('');
+  const [newLabel, setNewLabel] = useState('');
+  const [newUsername, setNewUsername] = useState('');
+  const [newSecret, setNewSecret] = useState('');
+  const [showVaultSecret, setShowVaultSecret] = useState(false);
+
+  const refreshVault = useCallback(async () => {
+    setVaultLoading(true);
+    try {
+      setVaultItems(await listSavedCredentials());
+    } catch {
+      setVaultMsg('Não foi possível ler o cofre neste dispositivo.');
+    } finally {
+      setVaultLoading(false);
+    }
+  }, [listSavedCredentials]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const items = await listSavedCredentials();
+        if (!cancelled) setVaultItems(items);
+      } catch {
+        if (!cancelled) setVaultMsg('Não foi possível ler o cofre neste dispositivo.');
+      } finally {
+        if (!cancelled) setVaultLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [listSavedCredentials]);
+
+  const handleAddCredential = async () => {
+    setVaultBusy(true);
+    setVaultMsg('');
+    try {
+      await saveVaultCredential({
+        site: newSite,
+        label: newLabel,
+        username: newUsername,
+        secret: newSecret,
+      });
+      setNewSite('');
+      setNewLabel('');
+      setNewUsername('');
+      setNewSecret('');
+      setShowVaultSecret(false);
+      setVaultMsg(
+        Platform.OS === 'web'
+          ? 'Credencial criptografada na sessão do navegador. Ela é descartada ao fechar a aba.'
+          : 'Credencial salva no cofre criptografado do dispositivo (Keystore/Keychain).'
+      );
+      await refreshVault();
+    } catch (err) {
+      setVaultMsg(err instanceof Error ? err.message : 'Falha ao salvar a credencial.');
+    } finally {
+      setVaultBusy(false);
+    }
+  };
+
+  const performDeleteCredential = async (id: string) => {
+    try {
+      await deleteVaultCredential(id);
+      setVaultMsg('Credencial removida do cofre.');
+      await refreshVault();
+    } catch {
+      setVaultMsg('Não foi possível remover a credencial.');
+    }
+  };
+
+  const handleDeleteCredential = (item: VaultCredentialSummary) => {
+    if (Platform.OS === 'web') {
+      void performDeleteCredential(item.id);
+      return;
+    }
+    Alert.alert(
+      'Remover credencial',
+      `Apagar o login salvo de ${item.site} (${item.usernameMasked})?`,
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        {
+          text: 'Remover',
+          style: 'destructive',
+          onPress: () => void performDeleteCredential(item.id),
+        },
+      ]
+    );
+  };
 
   const handleSaveApiKey = async () => {
     setSaving(true);
@@ -561,6 +665,45 @@ export default function SettingsScreen() {
             />
           </View>
 
+          <View style={styles.switchRow}>
+            <Text style={styles.switchLabel}>Bloquear acesso à rede local e endereços privados</Text>
+            <Switch
+              value={settings.browserBlockPrivateNetwork}
+              onValueChange={(v) => void updateSettings({ browserBlockPrivateNetwork: v })}
+              trackColor={{ false: '#1b3d2c', true: PALETTE.neon }}
+              thumbColor="#05150c"
+            />
+          </View>
+
+          <View style={styles.stepperRow}>
+            <Text style={styles.switchLabel}>Máximo de passos autônomos por tarefa</Text>
+            <View style={styles.stepperBtns}>
+              <Pressable
+                style={styles.stepBtn}
+                onPress={() =>
+                  void updateSettings({
+                    browserMaxSteps: Math.max(1, settings.browserMaxSteps - 1),
+                  })
+                }
+                accessibilityLabel="Diminuir passos autônomos"
+              >
+                <Text style={styles.stepBtnText}>−</Text>
+              </Pressable>
+              <Text style={styles.stepValue}>{settings.browserMaxSteps}</Text>
+              <Pressable
+                style={styles.stepBtn}
+                onPress={() =>
+                  void updateSettings({
+                    browserMaxSteps: Math.min(20, settings.browserMaxSteps + 1),
+                  })
+                }
+                accessibilityLabel="Aumentar passos autônomos"
+              >
+                <Text style={styles.stepBtnText}>+</Text>
+              </Pressable>
+            </View>
+          </View>
+
           <Text style={styles.fieldLabel}>Página Inicial do Navegador</Text>
           <TextInput
             style={styles.input}
@@ -569,6 +712,136 @@ export default function SettingsScreen() {
             autoCapitalize="none"
             autoCorrect={false}
           />
+        </View>
+
+        {/* SECTION: ENCRYPTED CREDENTIAL VAULT */}
+        <View style={styles.card}>
+          <View style={styles.cardHeader}>
+            <Ionicons name="lock-closed-outline" size={18} color={PALETTE.neon} />
+            <Text style={styles.cardTitle}>Cofre de Credenciais (Logins)</Text>
+          </View>
+
+          <Text style={styles.helperText}>
+            {Platform.OS === 'web'
+              ? 'Na Web o cofre usa AES-GCM com uma chave que existe apenas nesta aba. As credenciais são descartadas ao fechar o navegador.'
+              : 'Cada credencial é criptografada pelo Keystore/Keychain do aparelho (Expo SecureStore). O BMO preenche o login direto na página e nunca recebe a senha.'}
+          </Text>
+
+          <View style={styles.switchRow}>
+            <Text style={styles.switchLabel}>Permitir login automático seguro</Text>
+            <Switch
+              value={settings.credentialsEnabled}
+              onValueChange={(v) => void updateSettings({ credentialsEnabled: v })}
+              trackColor={{ false: '#1b3d2c', true: PALETTE.neon }}
+              thumbColor="#05150c"
+            />
+          </View>
+
+          <Text style={styles.fieldLabel}>Logins salvos</Text>
+          {vaultLoading ? (
+            <ActivityIndicator size="small" color={PALETTE.neon} />
+          ) : vaultItems.length === 0 ? (
+            <Text style={styles.helperText}>
+              Nenhuma credencial salva ainda. O BMO também pode pedir o login em um formulário
+              seguro quando um site exigir.
+            </Text>
+          ) : (
+            <View style={styles.vaultList}>
+              {vaultItems.map((item) => (
+                <View key={item.id} style={styles.vaultRow}>
+                  <View style={styles.vaultInfo}>
+                    <Text style={styles.vaultSite}>{item.label || item.site}</Text>
+                    <Text style={styles.vaultMeta}>
+                      {item.site} · {item.usernameMasked}
+                    </Text>
+                    {item.lastUsedAt ? (
+                      <Text style={styles.vaultMeta}>
+                        Último uso: {new Date(item.lastUsedAt).toLocaleString('pt-BR')}
+                      </Text>
+                    ) : null}
+                  </View>
+                  <Pressable
+                    style={styles.vaultDeleteBtn}
+                    onPress={() => handleDeleteCredential(item)}
+                    accessibilityLabel={`Remover credencial de ${item.site}`}
+                  >
+                    <Ionicons name="trash-outline" size={16} color="#ff9e9e" />
+                  </Pressable>
+                </View>
+              ))}
+            </View>
+          )}
+
+          <Text style={styles.fieldLabel}>Adicionar credencial manualmente</Text>
+          <TextInput
+            style={styles.input}
+            value={newSite}
+            onChangeText={setNewSite}
+            placeholder="Site (ex.: github.com)"
+            placeholderTextColor="#547f69"
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="url"
+          />
+          <TextInput
+            style={styles.input}
+            value={newLabel}
+            onChangeText={setNewLabel}
+            placeholder="Nome amigável (opcional)"
+            placeholderTextColor="#547f69"
+            autoCorrect={false}
+          />
+          <TextInput
+            style={styles.input}
+            value={newUsername}
+            onChangeText={setNewUsername}
+            placeholder="Usuário ou e-mail"
+            placeholderTextColor="#547f69"
+            autoCapitalize="none"
+            autoCorrect={false}
+            autoComplete="username"
+          />
+          <View style={styles.keyRow}>
+            <TextInput
+              style={styles.inputFlex}
+              value={newSecret}
+              onChangeText={setNewSecret}
+              placeholder="Senha ou token"
+              placeholderTextColor="#547f69"
+              secureTextEntry={!showVaultSecret}
+              autoCapitalize="none"
+              autoCorrect={false}
+              autoComplete="current-password"
+            />
+            <Pressable
+              style={styles.eyeBtn}
+              onPress={() => setShowVaultSecret((value) => !value)}
+              accessibilityLabel={showVaultSecret ? 'Ocultar senha' : 'Mostrar senha'}
+            >
+              <Ionicons
+                name={showVaultSecret ? 'eye-off-outline' : 'eye-outline'}
+                size={18}
+                color="#d9fceb"
+              />
+            </Pressable>
+          </View>
+
+          <Pressable
+            style={[styles.primaryBtn, (vaultBusy || !newSite || !newUsername || !newSecret) && styles.modelIconButtonDisabled]}
+            onPress={() => void handleAddCredential()}
+            disabled={vaultBusy || !newSite || !newUsername || !newSecret}
+          >
+            <Text style={styles.primaryBtnText}>
+              {vaultBusy ? 'Salvando...' : 'Salvar no cofre'}
+            </Text>
+          </Pressable>
+
+          {!!vaultMsg && <Text style={styles.statusBanner}>{vaultMsg}</Text>}
+
+          <Text style={styles.helperText}>
+            O BMO só preenche credenciais no domínio exato (ou subdomínio) salvo aqui. Ele nunca
+            envia senhas para a IA, para webhooks ou para outros sites.
+          </Text>
         </View>
 
         {/* SECTION: EXTRA INTEGRATIONS */}
@@ -942,6 +1215,49 @@ const styles = StyleSheet.create({
     color: PALETTE.neon,
     fontSize: 16,
     fontWeight: '800',
+  },
+  stepValue: {
+    minWidth: 28,
+    textAlign: 'center',
+    color: '#ebfff4',
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  vaultList: {
+    gap: 8,
+  },
+  vaultRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 10,
+    borderRadius: 10,
+    backgroundColor: '#06150e',
+    borderWidth: 1,
+    borderColor: '#1e543b',
+  },
+  vaultInfo: {
+    flex: 1,
+    gap: 3,
+  },
+  vaultSite: {
+    color: '#ebfff4',
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  vaultMeta: {
+    color: '#7fae94',
+    fontSize: 11,
+  },
+  vaultDeleteBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 9,
+    backgroundColor: '#291111',
+    borderWidth: 1,
+    borderColor: '#7a2b2b',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   dangerBtn: {
     marginTop: 6,

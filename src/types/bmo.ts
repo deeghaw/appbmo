@@ -29,6 +29,10 @@ export interface BmoSettings {
   browserAutonomousMode: boolean;
   browserMaxSteps: number;
   requireConfirmSensitiveActions: boolean;
+  browserBlockPrivateNetwork: boolean;
+
+  // Encrypted Credential Vault (site logins)
+  credentialsEnabled: boolean;
 
   // Optional Webhook Integration
   webhookEnabled: boolean;
@@ -64,7 +68,59 @@ export interface BrowserSnapshot {
   textSummary: string;
   elements: BrowserInteractiveElement[];
   screenshotBase64?: string;
+  hasPasswordField?: boolean;
+  hasCaptcha?: boolean;
   capturedAt: number;
+}
+
+export interface BrowserLocationInfo {
+  url: string;
+  title: string;
+  host: string;
+  hasPasswordField: boolean;
+  hasCaptcha: boolean;
+}
+
+export interface BrowserActionResult {
+  ok: boolean;
+  message: string;
+  filledPassword?: boolean;
+  filledUsername?: boolean;
+}
+
+export interface VaultCredentialSummary {
+  id: string;
+  site: string;
+  label: string;
+  usernameMasked: string;
+  updatedAt: number;
+  lastUsedAt?: number;
+}
+
+export type CredentialPromptKind = 'login' | 'verification_code';
+
+export interface CredentialPromptRequest {
+  id: string;
+  kind: CredentialPromptKind;
+  site: string;
+  label?: string;
+  reason?: string;
+  usernameHint?: string;
+  allowRemember: boolean;
+}
+
+export interface CredentialPromptResult {
+  username: string;
+  secret: string;
+  remember: boolean;
+}
+
+export interface ConfirmationRequest {
+  id: string;
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  danger?: boolean;
 }
 
 export type VoiceListenerState = 'off' | 'recording' | 'processing';

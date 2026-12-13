@@ -2,7 +2,17 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 import { DEFAULT_BMO_SETTINGS } from '../config/defaults';
+import { looksLikeSecretInMessage } from './safetyGuard';
 import type { BmoSettings, ChatMessage } from '../types/bmo';
+
+const REDACTED_MESSAGE =
+  '[Mensagem removida: continha uma possível senha/código. Use o cofre de credenciais.]';
+
+function sanitizeHistory(messages: ChatMessage[]): ChatMessage[] {
+  return messages.map((message) =>
+    looksLikeSecretInMessage(message.text) ? { ...message, text: REDACTED_MESSAGE } : message
+  );
+}
 
 const API_KEY_STORAGE_KEY = 'bmo_google_ai_api_key_v1';
 const SETTINGS_STORAGE_KEY = 'bmo_settings_v1';
@@ -105,7 +115,7 @@ export async function loadChatHistory(): Promise<ChatMessage[]> {
     const raw = await AsyncStorage.getItem(HISTORY_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as ChatMessage[];
-    return Array.isArray(parsed) ? parsed.slice(-60) : [];
+    return Array.isArray(parsed) ? sanitizeHistory(parsed.slice(-60)) : [];
   } catch {
     return [];
   }
@@ -113,7 +123,10 @@ export async function loadChatHistory(): Promise<ChatMessage[]> {
 
 export async function saveChatHistory(messages: ChatMessage[]): Promise<void> {
   try {
-    await AsyncStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(messages.slice(-60)));
+    await AsyncStorage.setItem(
+      HISTORY_STORAGE_KEY,
+      JSON.stringify(sanitizeHistory(messages.slice(-60)))
+    );
   } catch {
     // Ignore storage quota errors cleanly
   }

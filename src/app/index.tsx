@@ -20,6 +20,10 @@ import {
   type InternalBrowserHandle,
 } from '../components/browser/InternalBrowserPanel';
 import {
+  ConfirmActionModal,
+} from '../components/security/ConfirmActionModal';
+import { CredentialRequestModal } from '../components/security/CredentialRequestModal';
+import {
   CameraVisionPanel,
   type CameraVisionHandle,
 } from '../components/vision/CameraVisionPanel';
@@ -53,6 +57,12 @@ export default function MainBmoScreen() {
     analyzeBrowserScreen,
     stopSpeaking,
     sendLiveAudioPcm,
+    credentialPrompt,
+    submitCredentialPrompt,
+    cancelCredentialPrompt,
+    confirmationPrompt,
+    approveConfirmation,
+    denyConfirmation,
   } = useBmo();
 
   const [inputText, setInputText] = useState('');
@@ -225,6 +235,7 @@ export default function MainBmoScreen() {
                 ref={browserPanelRef}
                 visible={browserVisible}
                 homeUrl={settings.browserHomeUrl}
+                blockPrivateNetwork={settings.browserBlockPrivateNetwork}
                 agentBusy={busy}
                 agentStatusText={agentStatusText}
                 onAnalyzeScreen={(snap) => void analyzeBrowserScreen(snap)}
@@ -407,6 +418,18 @@ export default function MainBmoScreen() {
           </Pressable>
         </View>
       </KeyboardAvoidingView>
+
+      <CredentialRequestModal
+        key={credentialPrompt?.id ?? 'no-credential-request'}
+        request={credentialPrompt}
+        onSubmit={submitCredentialPrompt}
+        onCancel={cancelCredentialPrompt}
+      />
+      <ConfirmActionModal
+        request={confirmationPrompt}
+        onApprove={approveConfirmation}
+        onDeny={denyConfirmation}
+      />
     </SafeAreaView>
   );
 }
