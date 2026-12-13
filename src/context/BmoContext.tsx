@@ -36,6 +36,7 @@ interface BmoContextValue {
   messages: ChatMessage[];
   mood: BmoMood;
   speaking: boolean;
+  mouthLevel: number;
   busy: boolean;
   agentStatusText: string;
   liveConnected: boolean;
@@ -92,6 +93,7 @@ export const BmoProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [mood, setMood] = useState<BmoMood>('idle');
   const [speaking, setSpeaking] = useState(false);
+  const [mouthLevel, setMouthLevel] = useState(0);
   const [busy, setBusy] = useState(false);
   const [agentStatusText, setAgentStatusText] = useState('');
   const [liveConnected, setLiveConnected] = useState(false);
@@ -101,7 +103,6 @@ export const BmoProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const cameraRef = useRef<CameraVisionHandle | null>(null);
   const browserRef = useRef<InternalBrowserHandle | null>(null);
-  const externalWsRef = useRef<WebSocket | null>(null);
   const settingsRef = useRef(settings);
   const apiKeyRef = useRef(apiKey);
   const messagesRef = useRef(messages);
@@ -118,13 +119,20 @@ export const BmoProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Load initial persisted key, settings & chat history
   useEffect(() => {
-    ttsRef.current = new BmoTtsService(DEFAULT_BMO_SETTINGS, (isSpeaking) => {
-      setSpeaking(isSpeaking);
-      setMood((prev) => {
-        if (isSpeaking) return 'speaking';
-        return prev === 'speaking' ? 'idle' : prev;
-      });
-    });
+    ttsRef.current = new BmoTtsService(
+      DEFAULT_BMO_SETTINGS,
+      (isSpeaking) => {
+        setSpeaking(isSpeaking);
+        if (!isSpeaking) setMouthLevel(0);
+        setMood((prev) => {
+          if (isSpeaking) return 'speaking';
+          return prev === 'speaking' ? 'idle' : prev;
+        });
+      },
+      (level) => {
+        setMouthLevel(level);
+      }
+    );
 
     let mounted = true;
     async function bootstrap() {
@@ -163,50 +171,12 @@ export const BmoProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, []);
 
-  // Optional external WebSocket bridge (compatible with chatube overlay protocol)
-  useEffect(() => {
-    if (!settings.externalWsEnabled || !settings.externalWsUrl.trim()) {
-      if (externalWsRef.current) {
-        externalWsRef.current.close();
-        externalWsRef.current = null;
-      }
-      return;
-    }
-
-    try {
-      const ws = new WebSocket(settings.externalWsUrl.trim());
-      externalWsRef.current = ws;
-      return () => {
-        ws.close();
-        externalWsRef.current = null;
-      };
-    } catch {
-      return undefined;
-    }
-  }, [settings.externalWsEnabled, settings.externalWsUrl]);
-
   const appendMessage = useCallback((msg: ChatMessage) => {
     setMessages((prev) => {
       const next = [...prev, msg].slice(-60);
       void saveChatHistory(next);
       return next;
     });
-  }, []);
-
-  const forwardExternalOverlay = useCallback((msg: ChatMessage) => {
-    const ws = externalWsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      try {
-        ws.send(
-          JSON.stringify({
-            event: 'messages',
-            data: [{ id: msg.id, message: msg.text }],
-          })
-        );
-      } catch {
-        // Ignore bridge send error
-      }
-    }
   }, []);
 
   const executeToolCall = useCallback(
@@ -453,7 +423,6 @@ export const BmoProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             source: 'voice',
           };
           appendMessage(msg);
-          forwardExternalOverlay(msg);
         }
       },
       onToolCall: (calls: LiveToolCall[]) => {
@@ -480,7 +449,7 @@ export const BmoProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       client.disconnect();
       liveClientRef.current = null;
     };
-  }, [appendMessage, executeToolCall, forwardExternalOverlay]);
+  }, [appendMessage, executeToolCall]);
 
   const toggleGeminiLive = useCallback(() => {
     const client = liveClientRef.current;
@@ -668,7 +637,6 @@ export const BmoProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               : undefined,
         };
         appendMessage(bmoMsg);
-        forwardExternalOverlay(bmoMsg);
         setMood('happy');
         ttsRef.current?.enqueueText(replyText, bmoMsg.id);
       } catch (err) {
@@ -685,7 +653,7 @@ export const BmoProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setAgentStatusText('');
       }
     },
-    [appendMessage, cameraVisible, executeToolCall, forwardExternalOverlay]
+    [appendMessage, cameraVisible, executeToolCall]
   );
 
   const analyzeCameraScene = useCallback(
@@ -787,6 +755,7 @@ export const BmoProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       messages,
       mood,
       speaking,
+      mouthLevel,
       busy,
       agentStatusText,
       liveConnected,
@@ -826,6 +795,7 @@ export const BmoProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         liveConnected,
         messages,
         mood,
+        mouthLevel,
         ready,
         sendLiveAudioPcm,
         sendUserMessage,

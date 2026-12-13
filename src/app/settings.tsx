@@ -18,21 +18,13 @@ import { PALETTE } from '../components/bmo/bmoGeometry';
 import { DEFAULT_BMO_SETTINGS } from '../config/defaults';
 import { useBmo } from '../context/BmoContext';
 import { type GeminiModelInfo, listAvailableGeminiModels } from '../services/geminiApi';
-import type { BmoSettings, PersonalityPreset } from '../types/bmo';
+import type { PersonalityPreset } from '../types/bmo';
 
 const PERSONALITY_OPTIONS: { id: PersonalityPreset; label: string; desc: string }[] = [
   { id: 'bmo_friend', label: 'Amigo BMO', desc: 'Simpático, curioso e brincalhão' },
   { id: 'helpful_assistant', label: 'Assistente', desc: 'Objetivo, prático e organizado' },
   { id: 'curious_explorer', label: 'Explorador', desc: 'Observa tudo e ensina curiosidades' },
   { id: 'custom', label: 'Customizado', desc: 'Usa seu próprio prompt abaixo' },
-];
-
-const GEMINI_VOICES: BmoSettings['geminiVoiceName'][] = [
-  'Puck',
-  'Kore',
-  'Aoede',
-  'Charon',
-  'Fenrir',
 ];
 
 export default function SettingsScreen() {
@@ -313,8 +305,11 @@ export default function SettingsScreen() {
         <View style={styles.card}>
           <View style={styles.cardHeader}>
             <Ionicons name="volume-high-outline" size={18} color={PALETTE.neon} />
-            <Text style={styles.cardTitle}>Voz, Transcrição & TTS</Text>
+            <Text style={styles.cardTitle}>Voz & Transcrição</Text>
           </View>
+          <Text style={styles.helperText}>
+            O BMO utiliza o sintetizador de voz (TTS) nativo do dispositivo para falar.
+          </Text>
 
           <View style={styles.switchRow}>
             <Text style={styles.switchLabel}>Fala por Voz (TTS)</Text>
@@ -336,78 +331,6 @@ export default function SettingsScreen() {
               trackColor={{ false: '#1b3d2c', true: PALETTE.neon }}
               thumbColor="#05150c"
             />
-          </View>
-
-          <Text style={styles.fieldLabel}>Voz Gemini Live</Text>
-          <View style={styles.chipRow}>
-            {GEMINI_VOICES.map((voice) => (
-              <Pressable
-                key={voice}
-                style={[styles.chip, settings.geminiVoiceName === voice && styles.chipActive]}
-                onPress={() => void updateSettings({ geminiVoiceName: voice })}
-              >
-                <Text
-                  style={[
-                    styles.chipText,
-                    settings.geminiVoiceName === voice && styles.chipTextActive,
-                  ]}
-                >
-                  {voice}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-
-          <View style={styles.stepperRow}>
-            <Text style={styles.switchLabel}>Tom do TTS (Pitch): {settings.ttsPitch.toFixed(2)}</Text>
-            <View style={styles.stepperBtns}>
-              <Pressable
-                style={styles.stepBtn}
-                onPress={() =>
-                  void updateSettings({
-                    ttsPitch: Math.max(0.7, Number((settings.ttsPitch - 0.05).toFixed(2))),
-                  })
-                }
-              >
-                <Text style={styles.stepBtnText}>-</Text>
-              </Pressable>
-              <Pressable
-                style={styles.stepBtn}
-                onPress={() =>
-                  void updateSettings({
-                    ttsPitch: Math.min(1.6, Number((settings.ttsPitch + 0.05).toFixed(2))),
-                  })
-                }
-              >
-                <Text style={styles.stepBtnText}>+</Text>
-              </Pressable>
-            </View>
-          </View>
-
-          <View style={styles.stepperRow}>
-            <Text style={styles.switchLabel}>Velocidade TTS: {settings.ttsRate.toFixed(2)}x</Text>
-            <View style={styles.stepperBtns}>
-              <Pressable
-                style={styles.stepBtn}
-                onPress={() =>
-                  void updateSettings({
-                    ttsRate: Math.max(0.7, Number((settings.ttsRate - 0.05).toFixed(2))),
-                  })
-                }
-              >
-                <Text style={styles.stepBtnText}>-</Text>
-              </Pressable>
-              <Pressable
-                style={styles.stepBtn}
-                onPress={() =>
-                  void updateSettings({
-                    ttsRate: Math.min(1.5, Number((settings.ttsRate + 0.05).toFixed(2))),
-                  })
-                }
-              >
-                <Text style={styles.stepBtnText}>+</Text>
-              </Pressable>
-            </View>
           </View>
         </View>
 
@@ -494,30 +417,8 @@ export default function SettingsScreen() {
         <View style={styles.card}>
           <View style={styles.cardHeader}>
             <Ionicons name="git-network-outline" size={18} color={PALETTE.neon} />
-            <Text style={styles.cardTitle}>Integrações Externas</Text>
+            <Text style={styles.cardTitle}>Integrações & Memória</Text>
           </View>
-
-          <View style={styles.switchRow}>
-            <Text style={styles.switchLabel}>Ponte WebSocket Overlay (Chatube)</Text>
-            <Switch
-              value={settings.externalWsEnabled}
-              onValueChange={(v) => void updateSettings({ externalWsEnabled: v })}
-              trackColor={{ false: '#1b3d2c', true: PALETTE.neon }}
-              thumbColor="#05150c"
-            />
-          </View>
-
-          {settings.externalWsEnabled && (
-            <TextInput
-              style={styles.input}
-              value={settings.externalWsUrl}
-              onChangeText={(v) => void updateSettings({ externalWsUrl: v })}
-              placeholder="ws://192.168.0.10:8080"
-              placeholderTextColor="#547f69"
-              autoCapitalize="none"
-              autoCorrect={false}
-            />
-          )}
 
           <View style={styles.switchRow}>
             <Text style={styles.switchLabel}>Webhook de Automação (Ferramenta IA)</Text>

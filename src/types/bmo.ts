@@ -13,15 +13,12 @@ export interface BmoSettings {
   activeConversationWindowSec: number; // stays awake after wake word
 
   // Google AI Models
-  textVisionModel: string; // e.g., 'gemini-3.8-flash' or 'gemini-2.5-flash'
-  liveModel: string; // e.g., 'gemini-3.8-live'
+  textVisionModel: string; // e.g., 'gemini-2.5-flash'
+  liveModel: string; // e.g., 'gemini-2.5-flash-native-audio-preview-09-2025'
   voiceEngineMode: VoiceEngineMode;
-  geminiVoiceName: 'Puck' | 'Charon' | 'Kore' | 'Fenrir' | 'Aoede';
 
-  // TTS (Device fallback / standard mode)
+  // TTS (Native Device)
   ttsEnabled: boolean;
-  ttsPitch: number;
-  ttsRate: number;
 
   // Voice Input & Wake Word
   wakeWordEnabled: boolean;
@@ -39,9 +36,7 @@ export interface BmoSettings {
   browserMaxSteps: number;
   requireConfirmSensitiveActions: boolean;
 
-  // Optional Integrations (e.g. external WebSocket overlay / webhook)
-  externalWsEnabled: boolean;
-  externalWsUrl: string;
+  // Optional Webhook Integration
   webhookEnabled: boolean;
   webhookUrl: string;
 }

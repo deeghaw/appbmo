@@ -10,11 +10,8 @@ export const DEFAULT_BMO_SETTINGS: BmoSettings = {
   textVisionModel: 'gemini-2.5-flash',
   liveModel: 'gemini-2.5-flash-native-audio-preview-09-2025',
   voiceEngineMode: 'auto',
-  geminiVoiceName: 'Puck',
 
   ttsEnabled: true,
-  ttsPitch: 1.18,
-  ttsRate: 1.04,
 
   wakeWordEnabled: true,
   vadSilenceMs: 1200,
@@ -29,8 +26,6 @@ export const DEFAULT_BMO_SETTINGS: BmoSettings = {
   browserMaxSteps: 8,
   requireConfirmSensitiveActions: true,
 
-  externalWsEnabled: false,
-  externalWsUrl: '',
   webhookEnabled: false,
   webhookUrl: '',
 };
@@ -65,8 +60,7 @@ export function buildSystemInstruction(settings: BmoSettings): string {
     '- Visão da câmera do dispositivo (camera_look): para observar o mundo ao redor e comentar.',
     '- Navegador interno com visão computacional da tela (browser_navigate, browser_observe, browser_click, browser_type, browser_scroll): para pesquisar, ler páginas e realizar tarefas online.',
     'Regras de segurança importantes:',
-    '- Nunca tente contornar CAPTCHAs, desafios anti-bot ou telas de login; se encontrar um bloqueio assim, avise o usuário para intervir no navegador interno.',
     '- Antes de finalizar compras, pagamentos, exclusões ou envios de formulários sensíveis, peça confirmação explícita do usuário.',
-    '- Ao falar em voz alta, evite formatação markdown pesada (asteriscos, URLs longas faladas caractere por caractere).',
+    '- Ao falar em voz alta, evite formatação markdown pesada (emojis, asteriscos, URLs longas faladas caractere por caractere).',
   ].join('\n');
 }

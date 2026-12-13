@@ -14,6 +14,7 @@ const FRAME_INTERVAL = 50; // 20 FPS matching avatar.js
 
 export interface BmoAvatarProps {
   speaking: boolean;
+  mouthLevel?: number;
   mood: BmoMood;
   size?: number;
   onPress?: () => void;
@@ -41,14 +42,22 @@ function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
 
-export const BmoAvatar: React.FC<BmoAvatarProps> = ({ speaking, mood, size = 280, onPress }) => {
+export const BmoAvatar: React.FC<BmoAvatarProps> = ({
+  speaking,
+  mouthLevel,
+  mood,
+  size = 280,
+  onPress,
+}) => {
   const speakingRef = useRef(speaking);
+  const mouthLevelRef = useRef(mouthLevel);
   const moodRef = useRef(mood);
 
   useEffect(() => {
     speakingRef.current = speaking;
+    mouthLevelRef.current = mouthLevel;
     moodRef.current = mood;
-  }, [mood, speaking]);
+  }, [mood, mouthLevel, speaking]);
 
   const animRef = useRef<AnimState>({
     lookX: 0,
@@ -121,7 +130,9 @@ export const BmoAvatar: React.FC<BmoAvatarProps> = ({ speaking, mood, size = 280
       }
 
       if (speakingRef.current) {
-        if (now >= s.nextMouthAt) {
+        if (typeof mouthLevelRef.current === 'number') {
+          s.mouthFrame = Math.max(0, Math.min(3, Math.round(mouthLevelRef.current)));
+        } else if (now >= s.nextMouthAt) {
           s.mouthFrame = pickMouthFrame(s.mouthFrame);
           s.nextMouthAt = now + 70 + Math.random() * 70;
         }

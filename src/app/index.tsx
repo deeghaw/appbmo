@@ -35,6 +35,7 @@ export default function MainBmoScreen() {
     messages,
     mood,
     speaking,
+    mouthLevel,
     busy,
     agentStatusText,
     liveConnected,
@@ -240,6 +241,7 @@ export default function MainBmoScreen() {
               <View style={styles.browserMiniHeader}>
                 <BmoAvatar
                   speaking={speaking}
+                  mouthLevel={mouthLevel}
                   mood={effectiveMood}
                   size={avatarSize}
                   onPress={() => setBrowserVisible(false)}
@@ -286,6 +288,7 @@ export default function MainBmoScreen() {
               <View style={styles.avatarCenterRow}>
                 <BmoAvatar
                   speaking={speaking}
+                  mouthLevel={mouthLevel}
                   mood={effectiveMood}
                   size={avatarSize}
                   onPress={() => {

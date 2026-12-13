@@ -63,17 +63,6 @@ export class GeminiLiveClient {
           model: `models/${modelId}`,
           generationConfig: {
             responseModalities: [responseModality],
-            ...(responseModality === 'AUDIO'
-              ? {
-                  speechConfig: {
-                    voiceConfig: {
-                      prebuiltVoiceConfig: {
-                        voiceName: settings.geminiVoiceName,
-                      },
-                    },
-                  },
-                }
-              : {}),
           },
           systemInstruction: {
             parts: [{ text: buildSystemInstruction(settings) }],
